@@ -9,3 +9,7 @@ backups/
 src/
 cli-tools/node_modules/
 build-*.log
+
+# .env backups contain secrets
+.env.*
+!.env.example

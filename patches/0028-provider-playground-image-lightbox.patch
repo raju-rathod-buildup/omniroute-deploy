@@ -1,0 +1,367 @@
+diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
+index 4775269d..6d89194c 100644
+--- a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
++++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
+@@ -11,6 +11,7 @@ import { detectImageMime, imageExtension } from "../../providers/utils/imageMime
+ import { qualifyModelId } from "../../providers/utils/mediaModels";
+ import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
+ import { PlaygroundCard } from "./PlaygroundCard";
++import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
+ 
+ interface SuggestedHfModel {
+   id: string;
+@@ -83,56 +84,92 @@ function openFullSize(src: string) {
+     .catch(() => undefined);
+ }
+ 
+-function ImageResultRenderer(
+-  data: unknown,
+-  altText: string,
+-  labels: { open: string; download: string }
+-) {
++interface ImageResultRendererProps {
++  data: unknown;
++  altText: string;
++  labels: { open: string; download: string };
++}
++
++function ImageResultRenderer({ data, altText, labels }: ImageResultRendererProps) {
++  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
++
+   if (!data || typeof data !== "object") return null;
+   const d = data as Record<string, unknown>;
+   const items = Array.isArray(d.data) ? (d.data as Array<Record<string, unknown>>) : [];
+   if (items.length === 0) {
+     return <pre className="text-xs p-3 text-text-main">{JSON.stringify(data, null, 2)}</pre>;
+   }
++
++  // Build the lightbox list once so the thumbnail index and the viewer index
++  // always refer to the same filtered array (items without a usable src are
++  // skipped, and the old code let that shift the indices apart).
++  const images: LightboxImage[] = [];
++  for (const [i, item] of items.entries()) {
++    const url = typeof item.url === "string" ? item.url : null;
++    const b64 = typeof item.b64_json === "string" ? item.b64_json : null;
++    const mime = b64 ? detectImageMime(b64) : null;
++    const src = url ?? (b64 && mime ? `data:${mime};base64,${b64}` : null);
++    if (!src) continue;
++    images.push({
++      src,
++      alt: `${altText} ${i + 1}`,
++      downloadName: `generated-${i + 1}.${imageExtension(mime)}`,
++    });
++  }
++
+   return (
+-    <div className="flex flex-wrap gap-3 p-3">
+-      {items.map((item, i) => {
+-        const url = typeof item.url === "string" ? item.url : null;
+-        const b64 = typeof item.b64_json === "string" ? item.b64_json : null;
+-        const mime = b64 ? detectImageMime(b64) : null;
+-        const src = url ?? (b64 && mime ? `data:${mime};base64,${b64}` : null);
+-        if (!src) return null;
+-        return (
++    <>
++      <div className="flex flex-wrap gap-3 p-3">
++        {images.map((image, i) => (
+           <div key={i} className="flex flex-col gap-1">
+-            <Image
+-              src={src}
+-              alt={`${altText} ${i + 1}`}
+-              width={200}
+-              height={200}
+-              unoptimized
+-              className="max-w-full rounded-lg border border-border"
+-              style={{ maxHeight: "200px", objectFit: "contain" }}
+-            />
++            <button
++              type="button"
++              onClick={() => setLightboxIndex(i)}
++              aria-label={`${labels.open}: ${image.alt}`}
++              className="group relative cursor-zoom-in overflow-hidden rounded-lg border border-border focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
++            >
++              <Image
++                src={image.src}
++                alt={image.alt}
++                width={200}
++                height={200}
++                unoptimized
++                className="max-w-full transition-transform duration-200 group-hover:scale-[1.02]"
++                style={{ maxHeight: "200px", objectFit: "contain" }}
++              />
++              <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-all group-hover:bg-black/25 group-hover:opacity-100">
++                <span className="material-symbols-outlined text-[28px] text-white drop-shadow">
++                  fullscreen
++                </span>
++              </span>
++            </button>
+             <div className="flex gap-3 text-xs text-text-muted">
+               <button
+                 type="button"
+-                onClick={() => openFullSize(src)}
++                onClick={() => openFullSize(image.src)}
+                 className="hover:text-text-main"
+               >
+                 {labels.open}
+               </button>
+               <a
+-                href={src}
+-                download={`generated-${i + 1}.${imageExtension(mime)}`}
++                href={image.src}
++                download={image.downloadName}
+                 className="hover:text-text-main"
+               >
+                 {labels.download}
+               </a>
+             </div>
+           </div>
+-        );
+-      })}
+-    </div>
++        ))}
++      </div>
++      {lightboxIndex !== null && (
++        <ImageLightbox
++          images={images}
++          initialIndex={lightboxIndex}
++          onClose={() => setLightboxIndex(null)}
++        />
++      )}
++    </>
+   );
+ }
+ 
+@@ -216,12 +253,16 @@ export function ImageExampleCard({ providerId }: Props) {
+       running={running}
+       result={result}
+       error={error}
+-      resultRenderer={(data) =>
+-        ImageResultRenderer(data, tMedia("generatedImageAlt"), {
+-          open: tMedia("openFullSize"),
+-          download: tMedia("downloadImage"),
+-        })
+-      }
++      resultRenderer={(data) => (
++        <ImageResultRenderer
++          data={data}
++          altText={tMedia("generatedImageAlt")}
++          labels={{
++            open: tMedia("openFullSize"),
++            download: tMedia("downloadImage"),
++          }}
++        />
++      )}
+     >
+       {/* Model */}
+       <div>
+diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageLightbox.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageLightbox.tsx
+new file mode 100644
+index 00000000..7f9ddf04
+--- /dev/null
++++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageLightbox.tsx
+@@ -0,0 +1,190 @@
++"use client";
++
++import { useCallback, useEffect, useRef, useState } from "react";
++import { createPortal } from "react-dom";
++import { useTranslations } from "next-intl";
++
++export interface LightboxImage {
++  src: string;
++  alt: string;
++  downloadName: string;
++}
++
++interface ImageLightboxProps {
++  images: LightboxImage[];
++  initialIndex?: number;
++  onClose: () => void;
++}
++
++/**
++ * Fullscreen image viewer for generated media. Renders through a portal so the
++ * scrollable playground result card can never clip it. Closes on Escape or a
++ * backdrop click, and supports arrow-key / button navigation for batches.
++ */
++export function ImageLightbox({ images, initialIndex = 0, onClose }: ImageLightboxProps) {
++  const tMedia = useTranslations("media");
++  const dialogRef = useRef<HTMLDivElement>(null);
++  const closeButtonRef = useRef<HTMLButtonElement>(null);
++  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
++  const [index, setIndex] = useState(() =>
++    images.length > 0 ? Math.min(Math.max(initialIndex, 0), images.length - 1) : 0
++  );
++
++  const hasMultiple = images.length > 1;
++  const current = images[index];
++
++  const goPrevious = useCallback(() => {
++    setIndex((value) => (value - 1 + images.length) % images.length);
++  }, [images.length]);
++
++  const goNext = useCallback(() => {
++    setIndex((value) => (value + 1) % images.length);
++  }, [images.length]);
++
++  // Lock page scroll and return keyboard users to the thumbnail that opened us.
++  useEffect(() => {
++    previouslyFocusedRef.current =
++      document.activeElement instanceof HTMLElement ? document.activeElement : null;
++    const previousOverflow = document.body.style.overflow;
++    document.body.style.overflow = "hidden";
++    const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 30);
++
++    return () => {
++      window.clearTimeout(focusTimer);
++      document.body.style.overflow = previousOverflow;
++      const previouslyFocused = previouslyFocusedRef.current;
++      if (previouslyFocused?.isConnected) previouslyFocused.focus();
++    };
++  }, []);
++
++  // Escape closes; arrows navigate; Tab stays inside the dialog.
++  useEffect(() => {
++    const handleKeyDown = (event: KeyboardEvent) => {
++      if (event.key === "Escape") {
++        event.preventDefault();
++        onClose();
++        return;
++      }
++      if (hasMultiple && event.key === "ArrowLeft") {
++        event.preventDefault();
++        goPrevious();
++        return;
++      }
++      if (hasMultiple && event.key === "ArrowRight") {
++        event.preventDefault();
++        goNext();
++        return;
++      }
++      if (event.key !== "Tab") return;
++
++      const dialog = dialogRef.current;
++      if (!dialog) return;
++      const focusable = Array.from(
++        dialog.querySelectorAll<HTMLElement>(
++          'button, [href], [tabindex]:not([tabindex="-1"])'
++        )
++      ).filter((element) => !element.hasAttribute("disabled"));
++      if (focusable.length === 0) return;
++
++      const first = focusable[0];
++      const last = focusable[focusable.length - 1];
++      if (event.shiftKey && document.activeElement === first) {
++        event.preventDefault();
++        last.focus();
++      } else if (!event.shiftKey && document.activeElement === last) {
++        event.preventDefault();
++        first.focus();
++      }
++    };
++
++    document.addEventListener("keydown", handleKeyDown);
++    return () => document.removeEventListener("keydown", handleKeyDown);
++  }, [goNext, goPrevious, hasMultiple, onClose]);
++
++  if (typeof document === "undefined" || !current) return null;
++
++  return createPortal(
++    <div
++      ref={dialogRef}
++      role="dialog"
++      aria-modal="true"
++      aria-label={tMedia("imageLightboxLabel")}
++      className="fixed inset-0 z-[999] flex flex-col bg-black/90 backdrop-blur-sm"
++      onClick={onClose}
++    >
++      <div
++        className="flex items-center justify-between gap-3 px-4 py-3 text-white/90"
++        onClick={(event) => event.stopPropagation()}
++      >
++        <span className="truncate text-sm">{current.alt}</span>
++        <div className="flex shrink-0 items-center gap-1">
++          <a
++            href={current.src}
++            download={current.downloadName}
++            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-white/80 transition-colors hover:bg-white/10 hover:text-white"
++          >
++            <span className="material-symbols-outlined text-[18px]">download</span>
++            <span className="hidden sm:inline">{tMedia("downloadImage")}</span>
++          </a>
++          <button
++            ref={closeButtonRef}
++            type="button"
++            onClick={onClose}
++            aria-label={tMedia("closeImagePreview")}
++            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/10 hover:text-white"
++          >
++            <span className="material-symbols-outlined text-[22px]">close</span>
++          </button>
++        </div>
++      </div>
++
++      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-4">
++        {hasMultiple && (
++          <button
++            type="button"
++            onClick={(event) => {
++              event.stopPropagation();
++              goPrevious();
++            }}
++            aria-label={tMedia("previousImage")}
++            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
++          >
++            <span className="material-symbols-outlined text-[28px]">chevron_left</span>
++          </button>
++        )}
++
++        {/* eslint-disable-next-line @next/next/no-img-element -- generated remote/data URL, no loader needed */}
++        <img
++          src={current.src}
++          alt={current.alt}
++          onClick={(event) => event.stopPropagation()}
++          className="max-h-[calc(100vh-8rem)] max-w-[92vw] rounded-lg object-contain shadow-2xl"
++        />
++
++        {hasMultiple && (
++          <button
++            type="button"
++            onClick={(event) => {
++              event.stopPropagation();
++              goNext();
++            }}
++            aria-label={tMedia("nextImage")}
++            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
++          >
++            <span className="material-symbols-outlined text-[28px]">chevron_right</span>
++          </button>
++        )}
++      </div>
++
++      {hasMultiple && (
++        <div
++          className="pb-4 text-center text-xs text-white/70"
++          onClick={(event) => event.stopPropagation()}
++        >
++          {index + 1} / {images.length}
++        </div>
++      )}
++    </div>,
++    document.body
++  );
++}
+diff --git a/src/i18n/messages/en.json b/src/i18n/messages/en.json
+index d38257b4..1093f914 100644
+--- a/src/i18n/messages/en.json
++++ b/src/i18n/messages/en.json
+@@ -2498,6 +2498,10 @@
+     "generatedImageAlt": "Generated image {index}",
+     "openFullSize": "Open full size",
+     "downloadImage": "Download image",
++    "imageLightboxLabel": "Image preview",
++    "closeImagePreview": "Close image preview",
++    "previousImage": "Previous image",
++    "nextImage": "Next image",
+     "save": "Save",
+     "enterTextToSynthesize": "Please enter text to synthesize.",
+     "selectAudioToTranscribe": "Please select an audio file to transcribe.",

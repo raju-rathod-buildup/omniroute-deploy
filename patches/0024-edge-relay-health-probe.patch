@@ -1,0 +1,121 @@
+diff --git a/src/app/api/settings/proxies/auto-test/route.ts b/src/app/api/settings/proxies/auto-test/route.ts
+index 17748b5..15dd3f8 100644
+--- a/src/app/api/settings/proxies/auto-test/route.ts
++++ b/src/app/api/settings/proxies/auto-test/route.ts
+@@ -1,8 +1,8 @@
+ import { z } from "zod";
+-import { deleteProxyById, listProxies, updateProxy } from "@/lib/db/proxies";
++import { deleteProxyById, extractRelayAuth, listProxies, updateProxy } from "@/lib/db/proxies";
+ import { createErrorResponseFromUnknown } from "@/lib/api/errorResponse";
+ import { requireManagementAuth } from "@/lib/api/requireManagementAuth";
+-import { createProxyDispatcher, proxyConfigToUrl } from "@omniroute/open-sse/utils/proxyDispatcher";
++import { buildRelayHeaders, createProxyDispatcher, isRelayType, proxyConfigToUrl } from "@omniroute/open-sse/utils/proxyDispatcher";
+ import { fetch as undiciFetch } from "undici";
+ import { classifyProbeStatus } from "@/lib/proxyHealth/decision";
+ import { resolveHealthCheckStatusWrite } from "@/lib/proxyHealth/statusPolicy";
+@@ -51,6 +51,7 @@ async function testSingleProxy(proxy: {
+   username?: string;
+   password?: string;
+   family?: string;
++  notes?: string;
+ }): Promise<TestResult> {
+   let proxyUrl: string | null;
+   try {
+@@ -78,6 +79,43 @@ async function testSingleProxy(proxy: {
+   const timeout = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+ 
+   try {
++    // Edge relays (vercel / deno / cloudflare) are NOT CONNECT proxies — they are
++    // endpoints reached directly with x-relay-{target,path,auth} headers. The old
++    // code passed proxyUrl (https://relayhost:443) to createProxyDispatcher, which
++    // treats it as a CONNECT proxy, so relays always failed here regardless of
++    // health. Reuse the same x-relay-* envelope proxyFetch uses at request time.
++    if (isRelayType(proxy.type)) {
++      const relayAuth = extractRelayAuth(proxy.notes);
++      if (!relayAuth) {
++        return {
++          proxyId: proxy.id,
++          host: proxy.host,
++          port: proxy.port,
++          alive: false,
++          latencyMs: null,
++          error: "missing relayAuth",
++        };
++      }
++      const relayHeaders = buildRelayHeaders(target, relayAuth);
++      const resp = await undiciFetch(proxyUrl, {
++        method,
++        signal: controller.signal,
++        headers: { "User-Agent": "OmniRoute/1.0", ...relayHeaders },
++      });
++      const latencyMs = Date.now() - start;
++      const outcome = classifyProbeStatus(resp.status);
++      const alive = outcome === "ok" || outcome === "blocked";
++      const statusWrite = resolveHealthCheckStatusWrite(alive);
++      if (statusWrite) await updateProxy(proxy.id, { status: statusWrite }).catch(() => {});
++      return {
++        proxyId: proxy.id,
++        host: proxy.host,
++        port: proxy.port,
++        alive,
++        ...(outcome === "blocked" ? { blockedByTarget: true } : {}),
++        latencyMs,
++      };
++    }
+     const dispatcher = createProxyDispatcher(proxyUrl);
+     const resp = await undiciFetch(target, {
+       method,
+diff --git a/src/lib/proxyHealth/scheduler.ts b/src/lib/proxyHealth/scheduler.ts
+index 8bf026a..7787615 100644
+--- a/src/lib/proxyHealth/scheduler.ts
++++ b/src/lib/proxyHealth/scheduler.ts
+@@ -22,7 +22,7 @@
+  *                               same threshold, not independently tunable.
+  */
+ 
+-import { deleteProxyById, listProxies, updateProxy } from "@/lib/db/proxies";
++import { deleteProxyById, extractRelayAuth, listProxies, updateProxy } from "@/lib/db/proxies";
+ import { isProxyLogIncludeIps } from "@/lib/proxyLogger";
+ import {
+   getRecentEgressSharingSummary,
+@@ -30,8 +30,10 @@ import {
+   type EgressSharingWarning,
+ } from "@/lib/proxyEgress";
+ import {
++  buildRelayHeaders,
+   createProxyDispatcher,
+   clearDispatcherCache,
++  isRelayType,
+   proxyConfigToUrl,
+ } from "@omniroute/open-sse/utils/proxyDispatcher";
+ import { fetch as undiciFetch } from "undici";
+@@ -148,6 +150,7 @@ async function testOneProxy(proxy: {
+   username?: string;
+   password?: string;
+   family?: string;
++  notes?: string;
+ }): Promise<ProxyProbeOutcome> {
+   let proxyUrl: string | null;
+   try {
+@@ -165,6 +168,21 @@ async function testOneProxy(proxy: {
+   const controller = new AbortController();
+   const timeout = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+   try {
++    // Edge relays (vercel / deno / cloudflare) are NOT CONNECT proxies — they are
++    // reached directly with x-relay-{target,path,auth} headers. The dispatcher
++    // path treats proxyUrl as a CONNECT proxy, so relays always probe as "fail"
++    // here regardless of health. Reuse the same relay envelope proxyFetch uses.
++    if (isRelayType(proxy.type)) {
++      const relayAuth = extractRelayAuth(proxy.notes);
++      if (!relayAuth) return "fail";
++      const relayHeaders = buildRelayHeaders(target, relayAuth);
++      const resp = await undiciFetch(proxyUrl, {
++        method,
++        signal: controller.signal,
++        headers: { "User-Agent": "OmniRoute/1.0", ...relayHeaders },
++      });
++      return classifyProbeStatus(resp.status);
++    }
+     const dispatcher = createProxyDispatcher(proxyUrl);
+     const resp = await undiciFetch(target, {
+       method,

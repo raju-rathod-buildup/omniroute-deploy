@@ -1,0 +1,93 @@
+diff --git a/open-sse/utils/proxyFallback.ts b/open-sse/utils/proxyFallback.ts
+index 5590dbd1..fb05b57f 100644
+--- a/open-sse/utils/proxyFallback.ts
++++ b/open-sse/utils/proxyFallback.ts
+@@ -9,8 +9,8 @@
+  */
+ 
+ import { fetch as undiciFetch } from "undici";
+-import { createProxyDispatcher, normalizeProxyUrl } from "./proxyDispatcher.ts";
+-import { resolveProxyForScopeFromRegistry, listProxies } from "@/lib/db/proxies";
++import { buildRelayHeaders, createProxyDispatcher, isRelayType, normalizeProxyUrl } from "./proxyDispatcher.ts";
++import { extractRelayAuth, resolveProxyForScopeFromRegistry, listProxies } from "@/lib/db/proxies";
+ import { listOneproxyProxies } from "@/lib/db/oneproxy";
+ import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
+ 
+@@ -75,6 +75,47 @@ function proxyRecordToUrl(proxy: ProxyShape): string {
+   return `${proxy.type}://${auth}${proxy.host}:${proxy.port}`;
+ }
+ 
++const RELAY_AUTH_CACHE_TTL_MS = 60_000;
++let relayAuthCache: { expiresAt: number; byHost: Map<string, string> } | null = null;
++
++/**
++ * Edge-relay candidates carry no credentials in their URL - proxyRecordToUrl()
++ * drops them, and the relay secret lives in the registry row notes. Without this
++ * lookup a relay candidate is probed only as an HTTP CONNECT proxy, which always
++ * fails, so relays appeared dead in the bulk health check and were skipped by
++ * findWorkingProxy(). Cached briefly so a bulk probe does not read SQLite once
++ * per candidate.
++ */
++async function relayAuthForHost(hostname: string): Promise<string | null> {
++  const now = Date.now();
++  if (!relayAuthCache || relayAuthCache.expiresAt <= now) {
++    const byHost = new Map<string, string>();
++    try {
++      const { items } = await listProxies({ includeSecrets: true });
++      for (const p of items) {
++        if (!p.host || !isRelayType(p.type)) continue;
++        const auth = extractRelayAuth(p.notes);
++        if (auth) byHost.set(p.host.toLowerCase(), auth);
++      }
++    } catch {
++      // Registry unavailable - treat as "no relay auth".
++    }
++    relayAuthCache = { expiresAt: now + RELAY_AUTH_CACHE_TTL_MS, byHost };
++  }
++  return relayAuthCache.byHost.get(hostname.toLowerCase()) ?? null;
++}
++
++/** Relay schemes (cloudflare / vercel / deno) are fetch envelopes, not proxies. */
++function parseRelayTarget(proxyUrl: string): { host: string } | null {
++  try {
++    const parsed = new URL(proxyUrl);
++    const type = parsed.protocol.replace(/:$/, "");
++    return isRelayType(type) && parsed.hostname ? { host: parsed.hostname } : null;
++  } catch {
++    return null;
++  }
++}
++
+ function cacheKeyForTarget(targetHostname: string, targetUrl: string): string {
+   try {
+     const url = new URL(targetUrl);
+@@ -236,6 +277,29 @@ export async function testSingleProxy(
+     const controller = new AbortController();
+     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+ 
++    // Edge relays are not CONNECT proxies: they take the x-relay-{target,path,auth}
++    // envelope and are fetched directly. Sending them through a ProxyAgent always
++    // fails, which is why relays showed as unreachable here.
++    const relay = parseRelayTarget(proxyUrl);
++    if (relay) {
++      const relayAuth = await relayAuthForHost(relay.host);
++      if (!relayAuth) {
++        clearTimeout(timeout);
++        return { ok: false, latencyMs: null };
++      }
++      const relayResponse = await undiciFetch(`https://${relay.host}`, {
++        method: "GET",
++        signal: controller.signal,
++        headers: {
++          "User-Agent": "OmniRoute/1.0",
++          ...buildRelayHeaders(targetUrl, relayAuth),
++        },
++      });
++      await relayResponse.body?.cancel().catch(() => {});
++      clearTimeout(timeout);
++      return { ok: true, latencyMs: Date.now() - start };
++    }
++
+     const dispatcher = createProxyDispatcher(proxyUrl);
+     await undiciFetch(targetUrl, {
+       method: "HEAD",

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 UPSTREAM=https://github.com/diegosouzapw/OmniRoute.git
 UPSTREAM_REF=152d95108c9c3d557562311ffed63240a511eb31   # release/v3.8.51
 IMAGE=${OMNIROUTE_IMAGE:-omniroute:3.8.51-web-omni-src22}
-BASE_PATH=${OMNIROUTE_BASE_PATH:-/omni}
+BASE_PATH=${OMNIROUTE_BASE_PATH-/omni}
 
 if [ ! -d src/.git ]; then
   git init -q src

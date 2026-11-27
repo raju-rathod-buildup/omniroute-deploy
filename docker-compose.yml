@@ -62,7 +62,7 @@ services:
 
   # ── OmniRoute (web image: bundles Chromium for web-cookie providers) ────
   omniroute:
-    image: ${OMNIROUTE_IMAGE:-omniroute:3.8.51-web-omni-src22}
+    image: ${OMNIROUTE_IMAGE:-omniroute:3.8.51-web-omni-root}
     container_name: omniroute
     restart: unless-stopped
     stop_grace_period: 40s
@@ -104,6 +104,16 @@ services:
     # Applied live with `docker update --cpus 2 omniroute`; this keeps it across
     # a recreate.
     cpus: 2
+    # Joined to the Rakazo stack's network (declared external below) so the
+    # Rakazo api/worker containers can reach /omni/v1 without exposing a host
+    # port. 172.20.0.50 is pinned because Rakazo's openai-compatible provider
+    # validates the LITERAL hostname/address the operator types — a docker
+    # hostname like "omniroute" is rejected by its private-host allowlist
+    # (net.isIP("omniroute") === 0), so the stored baseUrl must be an IP literal.
+    networks:
+      default: {}
+      rakazo:
+        ipv4_address: 172.20.0.50
     healthcheck:
       # healthcheck.mjs probes /healthz prefixed with OMNIROUTE_BASE_PATH.
       test: ["CMD", "node", "healthcheck.mjs"]
@@ -131,7 +141,7 @@ services:
   # onnxruntime-node, so there is no second runtime to maintain. The script must
   # live under /app — Node resolves node_modules from the script's directory.
   rerank:
-    image: ${OMNIROUTE_IMAGE:-omniroute:3.8.51-web-omni-src22}
+    image: ${OMNIROUTE_IMAGE:-omniroute:3.8.51-web-omni-root}
     container_name: omniroute-rerank
     entrypoint: ["node", "/app/rerank-svc/server.mjs"]
     restart: unless-stopped
@@ -158,6 +168,31 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # ── Proxy pool auto-rotator ───────────────────────────────────────────────
+  # See scripts/proxy-rotate.sh for why a timer is needed: the per-connection
+  # proxy resolution cache otherwise pins a pool to one member forever.
+  proxy-rotator:
+    image: curlimages/curl:8.11.1
+    container_name: omniroute-proxy-rotator
+    restart: unless-stopped
+    depends_on:
+      omniroute:
+        condition: service_healthy
+    environment:
+      OMNIROUTE_URL: http://omniroute:20128
+      ROTATE_API_KEY: ${ROTATE_API_KEY:?ROTATE_API_KEY missing from .env}
+      ROTATE_INTERVAL_SECONDS: ${PROXY_ROTATE_INTERVAL_SECONDS:-1800}
+      # global pool + the agentrouter connection pool (its own pool wins there)
+      ROTATE_SCOPES: "global account:33bd1d91-d36c-49ef-bece-9921c0cb0f65"
+    volumes:
+      - ./scripts/proxy-rotate.sh:/rotate.sh:ro
+    entrypoint: ["/bin/sh", "/rotate.sh"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
 networks:
   # Pinned so the rerank sidecar's bridge-gateway address (172.24.0.1) is the same
   # on every host. The reranker's provider_node baseUrl is stored in the DB and
@@ -167,6 +202,15 @@ networks:
     ipam:
       config:
         - subnet: 172.24.0.0/16
+  # The Rakazo stack's network (subnet below is Rakazo's own; keep the two in
+  # sync). External + explicitly named so this stack can attach without owning
+  # or recreating it.
+  rakazo:
+    external: true
+    name: rakazo_app
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
 
 volumes:
   redis-data:
