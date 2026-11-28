@@ -1,7 +1,7 @@
 # omniroute-deploy
 
 Reproducible deployment of a **patched [OmniRoute](https://github.com/diegosouzapw/OmniRoute)** (v3.8.51) gateway:
-Docker Compose stack, 23 source patches, nginx config, and scripts to build the image and move state between servers.
+Docker Compose stack, 30 source patches, nginx config, and scripts to build the image and move state between servers.
 
 This repo contains **no secrets and no data**. Credentials, provider keys, OAuth tokens and the database live in
 `.env` and `data/`, which are git-ignored and moved separately (see *Migrating*).
@@ -18,6 +18,15 @@ This repo contains **no secrets and no data**. Credentials, provider keys, OAuth
 | `nginx/` | Reverse-proxy snippets: `/omni`, WebSocket, and the root-path asset/API re-prefixing the image needs. |
 | `tools/verify-deploy.sh` | Post-deploy smoke test. |
 | `tools/provider-icons/` | Provenance records for the added provider logos. |
+
+## Image generation (patches 0029, 0030)
+
+`POST /omni/v1/images/generations` serves two providers that upstream does not route correctly:
+
+| Model | Patch | Notes |
+|---|---|---|
+| `vertex/gemini-3.1-flash-image` (any `vertex/gemini-*-image`) | 0029 | Calls Vertex `:generateContent` with the connection's Express key or Service Account. Upstream sent Vertex keys to the AI Studio Imagen endpoint and got `403 ... PredictionService.Predict are blocked`. Returns `b64_json`. `size` → aspect ratio, `image_size` = `1K`/`2K`/`4K`, `n` ≤ 4. |
+| `1min/<slug>` or `oneminai/<slug>` | 0030 | Native 1min.ai `IMAGE_GENERATOR`; needs a connection for the built-in **1min.AI** provider. Verified slugs: `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-1`, `gpt-image-1-mini`, `qwen-image-2.1-turbo`, `black-forest-labs/flux-2-klein-4b`. gpt-image quality defaults to `low` (`hd` → `high`). The default reply is a presigned URL that expires in ~14 min; send `response_format: "b64_json"` to get the image bytes. Replaces the earlier `onemin-image-adapter` sidecar. |
 
 ## Fresh install
 

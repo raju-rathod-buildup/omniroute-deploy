@@ -1,0 +1,444 @@
+diff --git a/open-sse/config/imageRegistry.ts b/open-sse/config/imageRegistry.ts
+index 2f2f489c3..a8c7e608d 100644
+--- a/open-sse/config/imageRegistry.ts
++++ b/open-sse/config/imageRegistry.ts
+@@ -936,6 +936,27 @@ export const IMAGE_PROVIDERS: Record<string, ImageProviderConfig> = {
+     // passes any OpenAI-style size through. These are the aspect buckets.
+     supportedSizes: ["1024x1024", "1024x576", "576x1024", "1024x768", "768x1024"],
+   },
++
++  // Local patch 0030: native 1min.ai IMAGE_GENERATOR (replaces the onemin-image-adapter
++  // sidecar). Kept LAST so bare ids such as "gpt-image-1" still resolve to openai first.
++  // Slugs verified 2026-11-27; 1min.ai rejects flux-schnell and gemini-2.5-flash-image.
++  oneminai: {
++    id: "oneminai",
++    alias: "1min",
++    baseUrl: "https://api.1min.ai/api/features",
++    authType: "apikey",
++    authHeader: "api-key",
++    format: "oneminai-image",
++    models: [
++      { id: "gpt-image-2.5-sunburst", name: "GPT Image 2.5 Sunburst (1min.ai)" },
++      { id: "gpt-image-2.5-flare", name: "GPT Image 2.5 Flare (1min.ai)" },
++      { id: "gpt-image-1", name: "GPT Image 1 (1min.ai)" },
++      { id: "gpt-image-1-mini", name: "GPT Image 1 Mini (1min.ai)" },
++      { id: "qwen-image-2.1-turbo", name: "Qwen Image 2.1 Turbo (1min.ai)" },
++      { id: "black-forest-labs/flux-2-klein-4b", name: "FLUX.2 Klein 4B (1min.ai)" },
++    ],
++    supportedSizes: ["1024x1024", "1536x1024", "1024x1536"],
++  },
+ };
+ 
+ /**
+diff --git a/open-sse/handlers/imageGeneration.ts b/open-sse/handlers/imageGeneration.ts
+index b1feb1d51..85c783edc 100644
+--- a/open-sse/handlers/imageGeneration.ts
++++ b/open-sse/handlers/imageGeneration.ts
+@@ -62,6 +62,7 @@ import { handleAdobeFireflyImageGeneration } from "./imageGeneration/providers/a
+ import { handleAlibabaImageGeneration } from "./imageGeneration/providers/alibabaImage.ts";
+ import { handleAiHordeImageGeneration } from "./imageGeneration/providers/aihorde.ts";
+ import { handleVertexGeminiImageGeneration } from "./imageGeneration/providers/vertexGeminiImage.ts";
++import { handleOneminaiImageGeneration } from "./imageGeneration/providers/oneminaiImage.ts";
+ import {
+   applyPollinationsAnonymousFallback,
+   reportPollinationsAnonOutcome,
+@@ -508,6 +509,18 @@ export async function handleImageGeneration({
+     return handleGeminiImageGeneration({ model, providerConfig, body, credentials, log });
+   }
+ 
++  if (providerConfig.format === "oneminai-image") {
++    return handleOneminaiImageGeneration({
++      model,
++      provider,
++      providerConfig,
++      body,
++      credentials,
++      log,
++      signal,
++    });
++  }
++
+   if (providerConfig.format === "vertex-gemini-image") {
+     return handleVertexGeminiImageGeneration({ model, provider, body, credentials, log, signal });
+   }
+diff --git a/open-sse/handlers/imageGeneration/providers/oneminaiImage.ts b/open-sse/handlers/imageGeneration/providers/oneminaiImage.ts
+new file mode 100644
+index 000000000..4c0800151
+--- /dev/null
++++ b/open-sse/handlers/imageGeneration/providers/oneminaiImage.ts
+@@ -0,0 +1,212 @@
++// Local patch 0030 — native 1min.ai image generation for /v1/images/generations.
++//
++// Replaces the `onemin-image-adapter` sidecar. 1min.ai has no OpenAI images endpoint: it
++// takes `POST /api/features {type:"IMAGE_GENERATOR", model, promptObject}` with an
++// `API-KEY` header, and promptObject's shape differs per model family. The reply is an
++// aiRecord whose resultObject / temporaryUrl carry the image URL(s).
++//
++// Quality default is deliberately LOW for gpt-image models (operator choice, 2026-11-27):
++// unset / "standard" / "auto" → low; "hd" → high; explicit low|medium|high pass through.
++
++import { saveCallLog } from "@/lib/usageDb";
++import { sanitizeErrorMessage } from "../../../utils/error.ts";
++
++const REQUEST_TIMEOUT_MS = 180_000;
++const DOWNLOAD_TIMEOUT_MS = 60_000;
++
++const FLUX_RATIOS: Array<[string, number]> = [
++  ["1:1", 1],
++  ["16:9", 16 / 9],
++  ["9:16", 9 / 16],
++  ["3:2", 1.5],
++  ["2:3", 2 / 3],
++  ["4:5", 0.8],
++  ["5:4", 1.25],
++];
++
++type OneminBody = Record<string, unknown>;
++
++function parseSize(size: unknown): [number, number] {
++  const m = /^(\d+)x(\d+)$/.exec(String(size || ""));
++  return m ? [Number(m[1]), Number(m[2])] : [1024, 1024];
++}
++
++export function oneminGptQuality(q: unknown): string {
++  const v = String(q || "").toLowerCase();
++  if (["low", "medium", "high"].includes(v)) return v;
++  return v === "hd" ? "high" : "low";
++}
++
++/** 1min.ai's promptObject differs per model family. */
++export function buildOneminPromptObject(model: string, body: OneminBody) {
++  const prompt = String(body.prompt ?? "");
++  const n = Math.max(1, Math.min(10, Number(body.n) || 1));
++  const [w, h] = parseSize(body.size);
++
++  if (model.startsWith("gpt-image")) {
++    const o: Record<string, unknown> = {
++      prompt,
++      n,
++      size: `${w}x${h}`,
++      quality: oneminGptQuality(body.quality),
++    };
++    if (["png", "jpeg", "webp"].includes(String(body.output_format))) {
++      o.output_format = body.output_format;
++    }
++    if (["auto", "opaque"].includes(String(body.background))) o.background = body.background;
++    return o;
++  }
++  if (model.startsWith("black-forest-labs/")) {
++    const r = w / h;
++    const ar = FLUX_RATIOS.reduce((a, b) => (Math.abs(b[1] - r) < Math.abs(a[1] - r) ? b : a))[0];
++    return { prompt, aspect_ratio: ar, megapixels: w * h <= 512 * 512 ? "0.25" : "1" };
++  }
++  if (model.startsWith("qwen-image")) return { prompt, n: Math.min(n, 6), width: w, height: h };
++  return { prompt, n, size: `${w}x${h}` };
++}
++
++/** Collect the http(s) image URLs from a 1min.ai features response. */
++export function extractOneminImageUrls(payload: unknown): string[] {
++  const root = payload as Record<string, unknown> | null;
++  const rec = (root?.aiRecord ?? root) as Record<string, unknown> | null;
++  const urls: string[] = [];
++  const add = (v: unknown) => {
++    if (typeof v === "string" && /^https?:\/\//i.test(v) && !urls.includes(v)) urls.push(v);
++  };
++  const detail = rec?.aiRecordDetail as Record<string, unknown> | undefined;
++  const res = detail?.resultObject;
++  (Array.isArray(res) ? res : [res]).forEach(add);
++  const tmp = rec?.temporaryUrl;
++  (Array.isArray(tmp) ? tmp : [tmp]).forEach(add);
++  return urls;
++}
++
++type OneminImageArgs = {
++  model: string;
++  provider: string;
++  providerConfig: { baseUrl: string };
++  body: OneminBody;
++  credentials: { apiKey?: string; accessToken?: string } | null;
++  log?: {
++    info?: (tag: string, msg: string) => void;
++    error?: (tag: string, msg: string) => void;
++  } | null;
++  signal?: AbortSignal | null;
++  fetchImpl?: typeof fetch;
++};
++
++export async function handleOneminaiImageGeneration({
++  model,
++  provider,
++  providerConfig,
++  body,
++  credentials,
++  log,
++  signal = null,
++  fetchImpl = fetch,
++}: OneminImageArgs) {
++  const startTime = Date.now();
++  const promptObject = buildOneminPromptObject(model, body);
++  const logRequestBody = {
++    model: body.model,
++    prompt: String(body.prompt ?? "").slice(0, 200),
++    promptObject: { ...promptObject, prompt: undefined },
++  };
++
++  const fail = (status: number, error: string) => {
++    saveCallLog({
++      method: "POST",
++      path: "/v1/images/generations",
++      status,
++      model: `${provider}/${model}`,
++      provider,
++      duration: Date.now() - startTime,
++      error: error.slice(0, 500),
++      requestBody: logRequestBody,
++    }).catch(() => {});
++    if (log?.error) log.error("IMAGE", `${provider}/${model} error ${status}: ${error.slice(0, 200)}`);
++    return { success: false, status, error };
++  };
++
++  const key = String(credentials?.apiKey || credentials?.accessToken || "").trim();
++  if (!key) return fail(401, "Missing 1min.ai API key");
++
++  if (log?.info) {
++    log.info(
++      "IMAGE",
++      `${provider}/${model} (1min.ai IMAGE_GENERATOR) | prompt: "${String(body.prompt ?? "").slice(0, 60)}..."`
++    );
++  }
++
++  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
++  const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
++
++  let response: Response;
++  let text: string;
++  try {
++    response = await fetchImpl(providerConfig.baseUrl, {
++      method: "POST",
++      headers: { "Content-Type": "application/json", "API-KEY": key },
++      body: JSON.stringify({ type: "IMAGE_GENERATOR", model, promptObject }),
++      signal: fetchSignal,
++    });
++    text = await response.text();
++  } catch (err) {
++    return fail(502, `Image provider error: ${sanitizeErrorMessage((err as Error)?.message || err)}`);
++  }
++
++  if (!response.ok) {
++    // Pass 1min.ai's status through (401 bad key, 402/403 credits, 429 rate limit, 400 bad model).
++    return fail(response.status, sanitizeErrorMessage(`1min.ai ${response.status}: ${text.slice(0, 500)}`));
++  }
++
++  let payload: unknown = null;
++  try {
++    payload = JSON.parse(text);
++  } catch {
++    /* handled below */
++  }
++  const status = (payload as { aiRecord?: { status?: string } } | null)?.aiRecord?.status;
++  if (status && status !== "SUCCESS") {
++    return fail(502, sanitizeErrorMessage(`1min.ai job status ${status}: ${text.slice(0, 300)}`));
++  }
++
++  const urls = extractOneminImageUrls(payload);
++  if (urls.length === 0) {
++    return fail(502, sanitizeErrorMessage(`1min.ai returned no image URL: ${text.slice(0, 300)}`));
++  }
++
++  const revised = String(body.prompt ?? "");
++  let data: Array<Record<string, string>>;
++  if (body.response_format === "b64_json") {
++    data = [];
++    for (const u of urls) {
++      try {
++        const r = await fetchImpl(u, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
++        if (!r.ok) return fail(502, `Could not download image from 1min.ai (${r.status})`);
++        data.push({
++          b64_json: Buffer.from(await r.arrayBuffer()).toString("base64"),
++          revised_prompt: revised,
++        });
++      } catch (err) {
++        return fail(502, `Could not download image from 1min.ai: ${sanitizeErrorMessage((err as Error)?.message || err)}`);
++      }
++    }
++  } else {
++    data = urls.map((url) => ({ url, revised_prompt: revised }));
++  }
++
++  saveCallLog({
++    method: "POST",
++    path: "/v1/images/generations",
++    status: 200,
++    model: `${provider}/${model}`,
++    provider,
++    duration: Date.now() - startTime,
++    tokens: { prompt_tokens: 0, completion_tokens: 0 },
++    requestBody: logRequestBody,
++    responseBody: { images_count: data.length },
++  }).catch(() => {});
++
++  return { success: true, data: { created: Math.floor(Date.now() / 1000), data } };
++}
+diff --git a/tests/unit/oneminai-image-generation.test.ts b/tests/unit/oneminai-image-generation.test.ts
+new file mode 100644
+index 000000000..312529411
+--- /dev/null
++++ b/tests/unit/oneminai-image-generation.test.ts
+@@ -0,0 +1,157 @@
++// Local patch 0030 — native 1min.ai image generation (replaces the onemin-image-adapter sidecar).
++import test from "node:test";
++import assert from "node:assert/strict";
++import { mkdtempSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "omniroute-oneminai-image-"));
++
++import {
++  buildOneminPromptObject,
++  extractOneminImageUrls,
++  handleOneminaiImageGeneration,
++  oneminGptQuality,
++} from "../../open-sse/handlers/imageGeneration/providers/oneminaiImage.ts";
++import { getImageProvider, parseImageModel } from "../../open-sse/config/imageRegistry.ts";
++
++const providerConfig = { baseUrl: "https://api.1min.ai/api/features" };
++const success = {
++  aiRecord: {
++    status: "SUCCESS",
++    aiRecordDetail: { resultObject: ["https://asset.1min.ai/a.png"] },
++    temporaryUrl: "https://asset.1min.ai/a.png",
++  },
++};
++
++function fakeFetch(handler: (url: string, init?: RequestInit) => Response, calls: Array<{ url: string; init?: RequestInit }>) {
++  return (async (url: string, init?: RequestInit) => {
++    calls.push({ url: String(url), init });
++    return handler(String(url), init);
++  }) as unknown as typeof fetch;
++}
++
++test("registry: 1min/ and oneminai/ prefixes resolve; bare gpt-image-1 stays on openai", () => {
++  assert.deepEqual(parseImageModel("1min/gpt-image-1-mini"), { provider: "oneminai", model: "gpt-image-1-mini" });
++  assert.deepEqual(parseImageModel("oneminai/black-forest-labs/flux-2-klein-4b"), {
++    provider: "oneminai",
++    model: "black-forest-labs/flux-2-klein-4b",
++  });
++  assert.equal(getImageProvider("1min")?.format, "oneminai-image");
++  assert.notEqual(parseImageModel("gpt-image-1").provider, "oneminai");
++  // the existing custom nodes "1minai" / "1minimg" must not be captured by the "1min" alias
++  assert.equal(parseImageModel("1minimg/gpt-image-1").provider, null);
++});
++
++test("quality defaults to low; hd → high; explicit values pass through", () => {
++  assert.equal(oneminGptQuality(undefined), "low");
++  assert.equal(oneminGptQuality("standard"), "low");
++  assert.equal(oneminGptQuality("auto"), "low");
++  assert.equal(oneminGptQuality("hd"), "high");
++  assert.equal(oneminGptQuality("MEDIUM"), "medium");
++});
++
++test("promptObject per model family", () => {
++  assert.deepEqual(buildOneminPromptObject("gpt-image-1", { prompt: "p", size: "1536x1024", n: 2 }), {
++    prompt: "p",
++    n: 2,
++    size: "1536x1024",
++    quality: "low",
++  });
++  assert.deepEqual(buildOneminPromptObject("black-forest-labs/flux-2-klein-4b", { prompt: "p", size: "1792x1024" }), {
++    prompt: "p",
++    aspect_ratio: "16:9",
++    megapixels: "1",
++  });
++  assert.deepEqual(buildOneminPromptObject("qwen-image-2.1-turbo", { prompt: "p", n: 9 }), {
++    prompt: "p",
++    n: 6,
++    width: 1024,
++    height: 1024,
++  });
++});
++
++test("extract URLs dedupes resultObject + temporaryUrl", () => {
++  assert.deepEqual(extractOneminImageUrls(success), ["https://asset.1min.ai/a.png"]);
++  assert.deepEqual(extractOneminImageUrls({}), []);
++});
++
++test("sends API-KEY header + IMAGE_GENERATOR body and returns URLs", async () => {
++  const calls: Array<{ url: string; init?: RequestInit }> = [];
++  const result = await handleOneminaiImageGeneration({
++    model: "gpt-image-1-mini",
++    provider: "oneminai",
++    providerConfig,
++    body: { model: "1min/gpt-image-1-mini", prompt: "apple" },
++    credentials: { apiKey: "k-123" },
++    fetchImpl: fakeFetch(() => new Response(JSON.stringify(success), { status: 200 }), calls),
++  });
++  assert.equal(result.success, true);
++  assert.equal(calls[0].url, providerConfig.baseUrl);
++  assert.equal((calls[0].init?.headers as Record<string, string>)["API-KEY"], "k-123");
++  const sent = JSON.parse(String(calls[0].init?.body));
++  assert.equal(sent.type, "IMAGE_GENERATOR");
++  assert.equal(sent.model, "gpt-image-1-mini");
++  assert.equal(sent.promptObject.quality, "low");
++  assert.deepEqual((result as { data: { data: unknown[] } }).data.data, [
++    { url: "https://asset.1min.ai/a.png", revised_prompt: "apple" },
++  ]);
++});
++
++test("response_format b64_json downloads the image", async () => {
++  const calls: Array<{ url: string; init?: RequestInit }> = [];
++  const result = await handleOneminaiImageGeneration({
++    model: "gpt-image-1-mini",
++    provider: "oneminai",
++    providerConfig,
++    body: { prompt: "apple", response_format: "b64_json" },
++    credentials: { apiKey: "k" },
++    fetchImpl: fakeFetch(
++      (url) =>
++        url === providerConfig.baseUrl
++          ? new Response(JSON.stringify(success), { status: 200 })
++          : new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
++      calls
++    ),
++  });
++  assert.equal(calls.length, 2);
++  assert.equal((result as { data: { data: Array<{ b64_json: string }> } }).data.data[0].b64_json, "AQID");
++});
++
++test("upstream 400 (unsupported model) status passes through", async () => {
++  const result = await handleOneminaiImageGeneration({
++    model: "black-forest-labs/flux-schnell",
++    provider: "oneminai",
++    providerConfig,
++    body: { prompt: "apple" },
++    credentials: { apiKey: "k" },
++    fetchImpl: fakeFetch(() => new Response('{"message":"UNSUPPORTED_MODEL"}', { status: 400 }), []),
++  });
++  assert.equal(result.success, false);
++  assert.equal((result as { status: number }).status, 400);
++  assert.match(String((result as { error: string }).error), /UNSUPPORTED_MODEL/);
++});
++
++test("non-SUCCESS job status → 502; missing key → 401 without calling upstream", async () => {
++  const failed = await handleOneminaiImageGeneration({
++    model: "gpt-image-1",
++    provider: "oneminai",
++    providerConfig,
++    body: { prompt: "apple" },
++    credentials: { apiKey: "k" },
++    fetchImpl: fakeFetch(() => new Response('{"aiRecord":{"status":"FAILED"}}', { status: 200 }), []),
++  });
++  assert.equal((failed as { status: number }).status, 502);
++
++  const calls: Array<{ url: string; init?: RequestInit }> = [];
++  const nokey = await handleOneminaiImageGeneration({
++    model: "gpt-image-1",
++    provider: "oneminai",
++    providerConfig,
++    body: { prompt: "apple" },
++    credentials: {},
++    fetchImpl: fakeFetch(() => new Response("{}"), calls),
++  });
++  assert.equal((nokey as { status: number }).status, 401);
++  assert.equal(calls.length, 0);
++});

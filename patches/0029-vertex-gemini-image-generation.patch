@@ -1,0 +1,448 @@
+diff --git a/open-sse/config/imageRegistry.ts b/open-sse/config/imageRegistry.ts
+index 12f5582d7..2f2f489c3 100644
+--- a/open-sse/config/imageRegistry.ts
++++ b/open-sse/config/imageRegistry.ts
+@@ -404,6 +404,19 @@ export const IMAGE_PROVIDERS: Record<string, ImageProviderConfig> = {
+     supportedSizes: ["1024x1024"],
+   },
+ 
++  // Local patch 0029: Vertex AI Gemini image models via :generateContent (Express key or
++  // Service Account). URL/auth come from VertexExecutor; baseUrl is informational only.
++  // Placed after antigravity so a bare "gemini-3.1-flash-image" still resolves there.
++  vertex: {
++    id: "vertex",
++    baseUrl: "https://aiplatform.googleapis.com/v1",
++    authType: "apikey",
++    authHeader: "key",
++    format: "vertex-gemini-image",
++    models: [{ id: "gemini-3.1-flash-image", name: "Gemini 3.1 Flash Image (Vertex)" }],
++    supportedSizes: ["1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792"],
++  },
++
+   //Curruntly no models serving
+   nebius: {
+     id: "nebius",
+diff --git a/open-sse/handlers/imageGeneration.ts b/open-sse/handlers/imageGeneration.ts
+index 8c3596e14..b1feb1d51 100644
+--- a/open-sse/handlers/imageGeneration.ts
++++ b/open-sse/handlers/imageGeneration.ts
+@@ -61,6 +61,7 @@ import { handleMaxaiImageGeneration } from "./imageGeneration/providers/maxaiIma
+ import { handleAdobeFireflyImageGeneration } from "./imageGeneration/providers/adobeFirefly.ts";
+ import { handleAlibabaImageGeneration } from "./imageGeneration/providers/alibabaImage.ts";
+ import { handleAiHordeImageGeneration } from "./imageGeneration/providers/aihorde.ts";
++import { handleVertexGeminiImageGeneration } from "./imageGeneration/providers/vertexGeminiImage.ts";
+ import {
+   applyPollinationsAnonymousFallback,
+   reportPollinationsAnonOutcome,
+@@ -507,6 +508,10 @@ export async function handleImageGeneration({
+     return handleGeminiImageGeneration({ model, providerConfig, body, credentials, log });
+   }
+ 
++  if (providerConfig.format === "vertex-gemini-image") {
++    return handleVertexGeminiImageGeneration({ model, provider, body, credentials, log, signal });
++  }
++
+   if (providerConfig.format === "imagen3") {
+     return handleImagen3ImageGeneration({
+       model,
+diff --git a/open-sse/handlers/imageGeneration/providers/vertexGeminiImage.ts b/open-sse/handlers/imageGeneration/providers/vertexGeminiImage.ts
+new file mode 100644
+index 000000000..f0041e37b
+--- /dev/null
++++ b/open-sse/handlers/imageGeneration/providers/vertexGeminiImage.ts
+@@ -0,0 +1,238 @@
++// Local patch 0029 — Vertex AI Gemini image generation for /v1/images/generations.
++//
++// Without a `vertex` image-registry entry the route fell through to the generic
++// custom-model handler, which POSTs the Vertex key to
++// generativelanguage.googleapis.com/v1beta/openai/images/generations (the AI Studio
++// Imagen `PredictionService.Predict` method). Vertex Express keys are blocked there, so
++// every request 403'd with "Requests to this API ... PredictionService.Predict are blocked".
++//
++// Gemini image models (gemini-*-image) are served by `:generateContent` with
++// responseModalities ["TEXT","IMAGE"]. URL + auth are taken from VertexExecutor so this path
++// behaves exactly like the working chat path: Express ?key= URLs (project-scoped when
++// VERTEX_EXPRESS_PROJECT_ID is set, patch 0022) or Service Account JSON → OAuth bearer.
++
++import { saveCallLog } from "@/lib/usageDb";
++import { sanitizeErrorMessage } from "../../../utils/error.ts";
++import { mapImageSize } from "../../../translator/image/sizeMapper.ts";
++import {
++  VertexExecutor,
++  getAccessToken,
++  looksLikeServiceAccountJson,
++  parseSAFromApiKey,
++} from "../../../executors/vertex.ts";
++
++const ASPECT_RATIO_PATTERN = /^\d+:\d+$/;
++const IMAGE_SIZE_PATTERN = /^(?:1K|2K|4K)$/;
++const MAX_IMAGES = 4;
++const REQUEST_TIMEOUT_MS = 180_000;
++
++// Loosely-typed JSON shapes (request body from the route, Vertex response).
++// eslint-disable-next-line @typescript-eslint/no-explicit-any -- local patch, untyped JSON
++type Json = Record<string, any>;
++
++type VertexImageArgs = {
++  model: string;
++  provider: string;
++  body: Json;
++  credentials: Json | null;
++  log?: {
++    info?: (tag: string, msg: string) => void;
++    error?: (tag: string, msg: string) => void;
++  } | null;
++  signal?: AbortSignal | null;
++  fetchImpl?: typeof fetch;
++};
++
++/** Build the Vertex generateContent payload. Only sends imageConfig fields the client asked for. */
++export function buildVertexImagePayload(body: Json) {
++  const prompt = typeof body.prompt === "string" ? body.prompt : String(body.prompt ?? "");
++  const imageConfig: Record<string, string> = {};
++
++  const rawRatio = typeof body.aspect_ratio === "string" ? body.aspect_ratio.trim() : "";
++  if (ASPECT_RATIO_PATTERN.test(rawRatio)) {
++    imageConfig.aspectRatio = rawRatio;
++  } else if (typeof body.size === "string" && body.size.trim()) {
++    imageConfig.aspectRatio = mapImageSize(body.size.trim());
++  }
++
++  const rawImageSize = body.image_size ?? body.imageSize;
++  if (typeof rawImageSize === "string" && IMAGE_SIZE_PATTERN.test(rawImageSize.trim().toUpperCase())) {
++    imageConfig.imageSize = rawImageSize.trim().toUpperCase();
++  }
++
++  const generationConfig: Record<string, unknown> = { responseModalities: ["TEXT", "IMAGE"] };
++  if (Object.keys(imageConfig).length > 0) generationConfig.imageConfig = imageConfig;
++
++  return {
++    contents: [{ role: "user", parts: [{ text: prompt }] }],
++    generationConfig,
++  };
++}
++
++/** Pull inline images (and any text the model returned) out of a generateContent response. */
++export function extractVertexImages(data: Json) {
++  const images: Array<{ b64_json: string; mimeType: string }> = [];
++  const texts: string[] = [];
++  const finishReasons: string[] = [];
++  for (const candidate of data?.candidates || []) {
++    if (candidate?.finishReason) finishReasons.push(String(candidate.finishReason));
++    for (const part of candidate?.content?.parts || []) {
++      const inline = part?.inlineData || part?.inline_data;
++      if (inline?.data) {
++        images.push({ b64_json: inline.data, mimeType: inline.mimeType || inline.mime_type || "image/png" });
++      } else if (typeof part?.text === "string" && part.text.trim() && !part.thought) {
++        texts.push(part.text.trim());
++      }
++    }
++  }
++  const blockReason = data?.promptFeedback?.blockReason;
++  return { images, texts, finishReasons, blockReason: blockReason ? String(blockReason) : null };
++}
++
++async function resolveRequest(credentials: Json, model: string) {
++  const creds = { ...credentials };
++  if (typeof creds.apiKey === "string") creds.apiKey = creds.apiKey.trim();
++  if (creds.apiKey && !creds.accessToken && looksLikeServiceAccountJson(creds.apiKey)) {
++    creds.accessToken = await getAccessToken(parseSAFromApiKey(creds.apiKey));
++  }
++  const executor = new VertexExecutor();
++  return {
++    url: executor.buildUrl(model, false, 0, creds),
++    headers: executor.buildHeaders(creds, false),
++  };
++}
++
++function parseVertexError(errorText: string, status: number): string {
++  try {
++    const parsed = JSON.parse(errorText);
++    const msg = parsed?.error?.message || parsed?.[0]?.error?.message;
++    if (typeof msg === "string" && msg) return sanitizeErrorMessage(msg);
++  } catch {
++    /* not JSON */
++  }
++  return sanitizeErrorMessage(errorText.slice(0, 500) || `Vertex AI error (${status})`);
++}
++
++export async function handleVertexGeminiImageGeneration({
++  model,
++  provider,
++  body,
++  credentials,
++  log,
++  signal = null,
++  fetchImpl = fetch,
++}: VertexImageArgs) {
++  const startTime = Date.now();
++  const promptText = typeof body.prompt === "string" ? body.prompt : String(body.prompt ?? "");
++  const n =
++    typeof body.n === "number" && Number.isFinite(body.n) && body.n > 0
++      ? Math.min(Math.floor(body.n), MAX_IMAGES)
++      : 1;
++  const payload = buildVertexImagePayload(body);
++  const logRequestBody = {
++    model: body.model,
++    prompt: promptText.slice(0, 200),
++    size: body.size || "default",
++    image_config: (payload.generationConfig as Json).imageConfig || null,
++    n,
++  };
++
++  const fail = (status: number, error: string) => {
++    saveCallLog({
++      method: "POST",
++      path: "/v1/images/generations",
++      status,
++      model: `${provider}/${model}`,
++      provider,
++      duration: Date.now() - startTime,
++      error: error.slice(0, 500),
++      requestBody: logRequestBody,
++    }).catch(() => {});
++    if (log?.error) log.error("IMAGE", `${provider}/${model} error ${status}: ${error.slice(0, 200)}`);
++    return { success: false, status, error };
++  };
++
++  if (!credentials?.apiKey && !credentials?.accessToken) {
++    return fail(400, "Vertex AI requires a Service Account JSON or a Vertex AI Express API key");
++  }
++
++  if (log?.info) {
++    log.info(
++      "IMAGE",
++      `${provider}/${model} (vertex generateContent) | prompt: "${promptText.slice(0, 60)}..." | n=${n}`
++    );
++  }
++
++  let request;
++  try {
++    request = await resolveRequest(credentials, model);
++  } catch (err) {
++    return fail(401, `Vertex AI auth failed: ${sanitizeErrorMessage((err as Error)?.message || err)}`);
++  }
++
++  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
++  const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
++
++  // Gemini image models return one image per call; fan out for n > 1.
++  const callOnce = async () => {
++    const res = await fetchImpl(request.url, {
++      method: "POST",
++      headers: request.headers,
++      body: JSON.stringify(payload),
++      signal: fetchSignal,
++    });
++    if (!res.ok) {
++      return { ok: false as const, status: res.status, error: parseVertexError(await res.text(), res.status) };
++    }
++    return { ok: true as const, data: await res.json() };
++  };
++
++  let results;
++  try {
++    results = await Promise.all(Array.from({ length: n }, callOnce));
++  } catch (err) {
++    return fail(502, `Image provider error: ${sanitizeErrorMessage((err as Error)?.message || err)}`);
++  }
++
++  const images: Array<{ b64_json: string; revised_prompt: string }> = [];
++  const notes: string[] = [];
++  let firstError: { status: number; error: string } | null = null;
++  for (const r of results) {
++    if (!r.ok) {
++      firstError ||= { status: r.status, error: r.error };
++      continue;
++    }
++    const extracted = extractVertexImages(r.data);
++    for (const img of extracted.images) {
++      images.push({ b64_json: img.b64_json, revised_prompt: extracted.texts[0] || promptText });
++    }
++    if (extracted.images.length === 0) {
++      const why = extracted.blockReason
++        ? `prompt blocked (${extracted.blockReason})`
++        : `finishReason ${extracted.finishReasons.join(",") || "unknown"}`;
++      notes.push(extracted.texts[0] ? `${why}: ${extracted.texts[0].slice(0, 200)}` : why);
++    }
++  }
++
++  if (images.length === 0) {
++    if (firstError) return fail(firstError.status, firstError.error);
++    return fail(502, `Vertex AI returned no image (${notes[0] || "empty response"})`);
++  }
++
++  saveCallLog({
++    method: "POST",
++    path: "/v1/images/generations",
++    status: 200,
++    model: `${provider}/${model}`,
++    provider,
++    duration: Date.now() - startTime,
++    tokens: { prompt_tokens: 0, completion_tokens: 0 },
++    requestBody: logRequestBody,
++    responseBody: { images_count: images.length },
++  }).catch(() => {});
++
++  return {
++    success: true,
++    data: { created: Math.floor(Date.now() / 1000), data: images },
++  };
++}
+diff --git a/tests/unit/vertex-gemini-image-generation.test.ts b/tests/unit/vertex-gemini-image-generation.test.ts
+new file mode 100644
+index 000000000..4a9e435d8
+--- /dev/null
++++ b/tests/unit/vertex-gemini-image-generation.test.ts
+@@ -0,0 +1,151 @@
++// Local patch 0029 — vertex/* image models must use Vertex :generateContent, not the
++// generic Gemini OpenAI-images URL (which 403s "PredictionService.Predict are blocked").
++import test from "node:test";
++import assert from "node:assert/strict";
++import { mkdtempSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "omniroute-vertex-image-"));
++
++import {
++  buildVertexImagePayload,
++  extractVertexImages,
++  handleVertexGeminiImageGeneration,
++} from "../../open-sse/handlers/imageGeneration/providers/vertexGeminiImage.ts";
++import { getImageProvider, parseImageModel } from "../../open-sse/config/imageRegistry.ts";
++
++const okBody = (b64 = "QUJD") => ({
++  candidates: [
++    {
++      finishReason: "STOP",
++      content: { parts: [{ text: "here you go" }, { inlineData: { mimeType: "image/png", data: b64 } }] },
++    },
++  ],
++});
++
++function fakeFetch(responses: Array<{ status: number; body: unknown }>, calls: Array<{ url: string; init: RequestInit }>) {
++  let i = 0;
++  return (async (url: string, init: RequestInit) => {
++    calls.push({ url: String(url), init });
++    const r = responses[Math.min(i++, responses.length - 1)];
++    return new Response(JSON.stringify(r.body), { status: r.status });
++  }) as unknown as typeof fetch;
++}
++
++test("registry: vertex/<model> resolves to the vertex image provider", () => {
++  assert.deepEqual(parseImageModel("vertex/gemini-3.1-flash-image"), {
++    provider: "vertex",
++    model: "gemini-3.1-flash-image",
++  });
++  assert.equal(getImageProvider("vertex")?.format, "vertex-gemini-image");
++  // bare id keeps resolving to antigravity (registered earlier)
++  assert.equal(parseImageModel("gemini-3.1-flash-image").provider, "antigravity");
++});
++
++test("payload: IMAGE modality, aspect ratio only when asked, imageSize normalised", () => {
++  const bare = buildVertexImagePayload({ prompt: "cat" });
++  assert.deepEqual(bare.generationConfig, { responseModalities: ["TEXT", "IMAGE"] });
++
++  const sized = buildVertexImagePayload({ prompt: "cat", size: "1024x1024", image_size: "2k" });
++  assert.deepEqual(sized.generationConfig, {
++    responseModalities: ["TEXT", "IMAGE"],
++    imageConfig: { aspectRatio: "1:1", imageSize: "2K" },
++  });
++
++  const ratio = buildVertexImagePayload({ prompt: "cat", aspect_ratio: "16:9", size: "1024x1024" });
++  assert.equal((ratio.generationConfig as { imageConfig: { aspectRatio: string } }).imageConfig.aspectRatio, "16:9");
++});
++
++test("extract: inline images, text, block reason", () => {
++  const out = extractVertexImages(okBody("Zm9v"));
++  assert.equal(out.images.length, 1);
++  assert.equal(out.images[0].b64_json, "Zm9v");
++  assert.deepEqual(out.texts, ["here you go"]);
++  assert.equal(extractVertexImages({ promptFeedback: { blockReason: "SAFETY" } }).blockReason, "SAFETY");
++});
++
++test("express key: calls aiplatform generateContent with ?key=, never generativelanguage", async () => {
++  const prev = process.env.VERTEX_EXPRESS_PROJECT_ID;
++  process.env.VERTEX_EXPRESS_PROJECT_ID = "123456";
++  try {
++    const calls: Array<{ url: string; init: RequestInit }> = [];
++    const result = await handleVertexGeminiImageGeneration({
++      model: "gemini-3.1-flash-image",
++      provider: "vertex",
++      body: { model: "vertex/gemini-3.1-flash-image", prompt: "apple" },
++      credentials: { apiKey: " AQ.test-key ", providerSpecificData: { region: "global" } },
++      fetchImpl: fakeFetch([{ status: 200, body: okBody() }], calls),
++    });
++    assert.equal(result.success, true);
++    assert.equal(calls.length, 1);
++    assert.equal(
++      calls[0].url,
++      "https://aiplatform.googleapis.com/v1/projects/123456/locations/global/publishers/google/models/gemini-3.1-flash-image:generateContent?key=AQ.test-key"
++    );
++    assert.ok(!calls[0].url.includes("generativelanguage"));
++    const sent = JSON.parse(String(calls[0].init.body));
++    assert.deepEqual(sent.generationConfig.responseModalities, ["TEXT", "IMAGE"]);
++    const data = (result as { data: { data: Array<{ b64_json: string; revised_prompt: string }> } }).data.data;
++    assert.equal(data[0].b64_json, "QUJD");
++    assert.equal(data[0].revised_prompt, "here you go");
++  } finally {
++    if (prev === undefined) delete process.env.VERTEX_EXPRESS_PROJECT_ID;
++    else process.env.VERTEX_EXPRESS_PROJECT_ID = prev;
++  }
++});
++
++test("n > 1 fans out one request per image (capped at 4)", async () => {
++  const calls: Array<{ url: string; init: RequestInit }> = [];
++  const result = await handleVertexGeminiImageGeneration({
++    model: "gemini-3.1-flash-image",
++    provider: "vertex",
++    body: { prompt: "apple", n: 9 },
++    credentials: { apiKey: "AQ.k" },
++    fetchImpl: fakeFetch([{ status: 200, body: okBody() }], calls),
++  });
++  assert.equal(calls.length, 4);
++  assert.equal((result as { data: { data: unknown[] } }).data.data.length, 4);
++});
++
++test("upstream error status and message pass through sanitised", async () => {
++  const calls: Array<{ url: string; init: RequestInit }> = [];
++  const result = await handleVertexGeminiImageGeneration({
++    model: "gemini-3.1-flash-image",
++    provider: "vertex",
++    body: { prompt: "apple" },
++    credentials: { apiKey: "AQ.k" },
++    fetchImpl: fakeFetch([{ status: 429, body: { error: { message: "Resource exhausted" } } }], calls),
++  });
++  assert.equal(result.success, false);
++  assert.equal((result as { status: number }).status, 429);
++  assert.match(String((result as { error: string }).error), /Resource exhausted/);
++});
++
++test("no image in reply → 502 naming the finish reason", async () => {
++  const result = await handleVertexGeminiImageGeneration({
++    model: "gemini-3.1-flash-image",
++    provider: "vertex",
++    body: { prompt: "apple" },
++    credentials: { apiKey: "AQ.k" },
++    fetchImpl: fakeFetch(
++      [{ status: 200, body: { candidates: [{ finishReason: "IMAGE_SAFETY", content: { parts: [] } }] } }],
++      []
++    ),
++  });
++  assert.equal((result as { status: number }).status, 502);
++  assert.match(String((result as { error: string }).error), /IMAGE_SAFETY/);
++});
++
++test("missing credentials → 400 without calling upstream", async () => {
++  const calls: Array<{ url: string; init: RequestInit }> = [];
++  const result = await handleVertexGeminiImageGeneration({
++    model: "gemini-3.1-flash-image",
++    provider: "vertex",
++    body: { prompt: "apple" },
++    credentials: {},
++    fetchImpl: fakeFetch([{ status: 200, body: okBody() }], calls),
++  });
++  assert.equal((result as { status: number }).status, 400);
++  assert.equal(calls.length, 0);
++});
