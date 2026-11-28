@@ -1,0 +1,133 @@
+diff --git a/open-sse/handlers/imageGeneration.ts b/open-sse/handlers/imageGeneration.ts
+index 85c783edc..5484f2c01 100644
+--- a/open-sse/handlers/imageGeneration.ts
++++ b/open-sse/handlers/imageGeneration.ts
+@@ -182,6 +182,18 @@ const OPENAI_IMAGE_TO_IMAGE_MODELS = new Set([
+ const IMAGE_ASPECT_RATIO_PATTERN = /^\d+:\d+$/;
+ const IMAGE_SIZE_PATTERN = /^(?:1K|2K|4K)$/;
+ 
++// Local patch 0031 — see the custom-model branch of handleImageGeneration.
++const ONEMINAI_FEATURES_URL = "https://api.1min.ai/api/features";
++export function isOneminaiBaseUrl(baseUrl: unknown): boolean {
++  if (typeof baseUrl !== "string" || !baseUrl.trim()) return false;
++  try {
++    const host = new URL(baseUrl.trim()).hostname.toLowerCase();
++    return host === "1min.ai" || host.endsWith(".1min.ai");
++  } catch {
++    return false;
++  }
++}
++
+ /**
+  * Resolve the upstream images endpoint for a custom (OpenAI-compatible) image
+  * provider node (#3205).
+@@ -460,6 +472,23 @@ export async function handleImageGeneration({
+       };
+     }
+ 
++    // Local patch 0031: a custom OpenAI-compatible node pointed at 1min.ai (e.g. base URL
++    // https://api.1min.ai/openai/v1) cannot use the generic handler, because 1min.ai's
++    // OpenAI-compatible API has no images endpoint (404 "Endpoint not supported"). Route its
++    // image models to the native 1min.ai IMAGE_GENERATOR handler (patch 0030) instead, so
++    // images work on the operator's existing 1min.ai node with its own key.
++    if (isOneminaiBaseUrl(resolveImageBaseUrl(credentials, ""))) {
++      return handleOneminaiImageGeneration({
++        model,
++        provider,
++        providerConfig: { baseUrl: ONEMINAI_FEATURES_URL },
++        body,
++        credentials,
++        log,
++        signal,
++      });
++    }
++
+     // Custom model: use OpenAI-compatible format with provider's base URL
+     // The credentials were already resolved by the route layer
+     if (log) {
+diff --git a/tests/unit/oneminai-custom-node-image-routing.test.ts b/tests/unit/oneminai-custom-node-image-routing.test.ts
+new file mode 100644
+index 000000000..ef7ebceba
+--- /dev/null
++++ b/tests/unit/oneminai-custom-node-image-routing.test.ts
+@@ -0,0 +1,80 @@
++// Local patch 0031 — a custom OpenAI-compatible node pointed at api.1min.ai must route its image
++// models to the native 1min.ai IMAGE_GENERATOR handler. The generic OpenAI-compatible handler
++// POSTs to <baseUrl>/images/generations, which 1min.ai answers with 404 "Endpoint not supported".
++import test from "node:test";
++import assert from "node:assert/strict";
++import { mkdtempSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "omniroute-oneminai-node-image-"));
++
++import { handleImageGeneration, isOneminaiBaseUrl } from "../../open-sse/handlers/imageGeneration.ts";
++
++const NODE = "openai-compatible-chat-0000aaaa-1111-2222-3333-444455556666";
++
++async function withFetch(
++  handler: (url: string, init?: RequestInit) => Response,
++  fn: (calls: Array<{ url: string; init?: RequestInit }>) => Promise<void>
++) {
++  const original = globalThis.fetch;
++  const calls: Array<{ url: string; init?: RequestInit }> = [];
++  globalThis.fetch = (async (url: string, init?: RequestInit) => {
++    calls.push({ url: String(url), init });
++    return handler(String(url), init);
++  }) as unknown as typeof fetch;
++  try {
++    await fn(calls);
++  } finally {
++    globalThis.fetch = original;
++  }
++}
++
++test("isOneminaiBaseUrl matches 1min.ai hosts only", () => {
++  assert.equal(isOneminaiBaseUrl("https://api.1min.ai/openai/v1"), true);
++  assert.equal(isOneminaiBaseUrl("https://1min.ai/x"), true);
++  assert.equal(isOneminaiBaseUrl("https://api.openai.com/v1"), false);
++  assert.equal(isOneminaiBaseUrl("https://evil-1min.ai.example.com/v1"), false);
++  assert.equal(isOneminaiBaseUrl(""), false);
++  assert.equal(isOneminaiBaseUrl("not a url"), false);
++});
++
++test("custom node on api.1min.ai → native IMAGE_GENERATOR with API-KEY header", async () => {
++  const success = {
++    aiRecord: { status: "SUCCESS", aiRecordDetail: { resultObject: ["https://asset.1min.ai/x.png"] } },
++  };
++  await withFetch(
++    () => new Response(JSON.stringify(success), { status: 200 }),
++    async (calls) => {
++      const result = await handleImageGeneration({
++        body: { model: `${NODE}/gpt-image-1-mini`, prompt: "apple" },
++        credentials: { apiKey: "node-key", providerSpecificData: { baseUrl: "https://api.1min.ai/openai/v1" } },
++        log: null,
++        resolvedProvider: NODE,
++      });
++      assert.equal(result.success, true);
++      assert.equal(calls.length, 1);
++      assert.equal(calls[0].url, "https://api.1min.ai/api/features");
++      assert.equal((calls[0].init?.headers as Record<string, string>)["API-KEY"], "node-key");
++      const sent = JSON.parse(String(calls[0].init?.body));
++      assert.equal(sent.type, "IMAGE_GENERATOR");
++      assert.equal(sent.model, "gpt-image-1-mini");
++      assert.equal(sent.promptObject.quality, "low");
++    }
++  );
++});
++
++test("custom node on another host still uses the OpenAI-compatible handler", async () => {
++  await withFetch(
++    () => new Response(JSON.stringify({ created: 1, data: [{ url: "https://x/y.png" }] }), { status: 200 }),
++    async (calls) => {
++      await handleImageGeneration({
++        body: { model: `${NODE}/some-model`, prompt: "apple" },
++        credentials: { apiKey: "k", providerSpecificData: { baseUrl: "https://example.com/v1" } },
++        log: null,
++        resolvedProvider: NODE,
++      });
++      assert.equal(calls[0].url, "https://example.com/v1/images/generations");
++    }
++  );
++});
