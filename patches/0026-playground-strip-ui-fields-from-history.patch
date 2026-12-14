@@ -1,17 +1,18 @@
 diff --git a/src/app/(dashboard)/dashboard/media-providers/components/LlmChatCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/LlmChatCard.tsx
-index 59e94a6..70bc35e 100644
+index 87c9e7430700dc2aa74163819df98a086fad6cd1..d83223cdec587019e6b2e5fe248277033ad398f3 100644
 --- a/src/app/(dashboard)/dashboard/media-providers/components/LlmChatCard.tsx
 +++ b/src/app/(dashboard)/dashboard/media-providers/components/LlmChatCard.tsx
-@@ -263,8 +263,10 @@ export function LlmChatCard({
-           model: qualifiedModel,
-           messages: [
-             // Include history (all except the last assistant placeholder)
--            ...messages,
--            userMsg,
-+            // Strip UI-only fields (e.g. `model`, shown as a badge) — strict upstreams
-+            // such as 1min.ai reject unknown message keys with "Unrecognized key".
-+            ...messages.map(({ role, content }) => ({ role, content })),
-+            { role: userMsg.role, content: userMsg.content },
-           ],
-           stream: true,
-           stream_options: { include_usage: true },
+@@ -303,7 +303,12 @@ export function LlmChatCard({
+       const nativeCodex = isNativeCodexPlaygroundModel(qualifiedModel);
+       const turnId = nativeCodex ? crypto.randomUUID() : "";
+       if (nativeCodex) headers.Originator = "codex_omniroute_provider_playground";
+-      const requestMessages = [...messages, userMsg];
++      // LOCAL PATCH 0026: strip UI-only fields (e.g. `model`, shown as a badge) — strict
++      // upstreams such as 1min.ai reject unknown message keys with "Unrecognized key".
++      const requestMessages = [
++        ...messages.map(({ role, content }) => ({ role, content })),
++        { role: userMsg.role, content: userMsg.content },
++      ];
+       const requestBody = nativeCodex
+         ? buildNativeCodexPlaygroundRequest({
+             model: qualifiedModel,

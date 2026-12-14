@@ -1,43 +1,17 @@
-diff --git a/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx b/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx
---- a/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx
-+++ b/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx
-@@ -20,6 +20,8 @@
- import type { ServiceKind } from "@/shared/constants/providers";
- import { AI_PROVIDERS } from "@/shared/constants/providers";
- import { providerText } from "../providerPageHelpers";
-+import { useProviderModels } from "../../hooks/useProviderModels";
-+import { deriveServiceKinds, mergeServiceKinds } from "../../utils/serviceKinds";
- 
- export const MEDIA_SERVICE_KINDS: ServiceKind[] = [
-   "embedding",
-@@ -85,8 +87,13 @@
-       ? rawKinds.filter((k): k is ServiceKind => (ALL_VALID_KINDS as readonly string[]).includes(k))
-       : ["llm"];
- 
-+  // Add Image / TTS / STT tabs for any provider whose models are of that kind
-+  // (declared kinds keep their order; derived kinds are appended).
-+  const { models } = useProviderModels(providerId);
-+  const mergedKinds = mergeServiceKinds(kinds, deriveServiceKinds(models));
-+
-   // Filter out kinds that have no playground implementation yet
--  const playgroundableKinds = kinds.filter((k) => k !== "imageToText");
-+  const playgroundableKinds = mergedKinds.filter((k) => k !== "imageToText");
- 
-   // useState must be called unconditionally (Rules of Hooks)
-   const [activeKind, setActiveKind] = useState<ServiceKind>(playgroundableKinds[0] ?? "llm");
 diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
+index d62bf58ae2920a298a2d7919a8195d461759b5bb..58b68864ef1943a2926dd35aa1ee2a06fd53944b 100644
 --- a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
 +++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
-@@ -6,6 +6,8 @@
- import { useApiKey } from "../../providers/hooks/useApiKey";
- import { useProviderModels } from "../../providers/hooks/useProviderModels";
- import { buildCurl } from "../../providers/utils/buildCurl";
+@@ -6,6 +6,8 @@ import { useTranslations } from "next-intl";
+ import Button from "@/shared/components/Button";
+ import { Field } from "@omniroute/ui-kit/field";
+ import Select from "@/shared/components/Select";
 +import { filterModelsByKind } from "../../providers/utils/serviceKinds";
 +import { detectImageMime, imageExtension } from "../../providers/utils/imageMime";
- import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
- import { PlaygroundCard } from "./PlaygroundCard";
- 
-@@ -68,7 +70,23 @@
+ import Textarea from "@/shared/components/Textarea";
+ import { useApiKey } from "../../providers/hooks/useApiKey";
+ import { useProviderModels } from "../../providers/hooks/useProviderModels";
+@@ -75,7 +77,23 @@ function extractError(data: unknown): string | null {
    return null;
  }
  
@@ -62,7 +36,7 @@ diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExamp
    if (!data || typeof data !== "object") return null;
    const d = data as Record<string, unknown>;
    const items = Array.isArray(d.data) ? (d.data as Array<Record<string, unknown>>) : [];
-@@ -76,23 +94,41 @@
+@@ -83,23 +101,41 @@ function ImageResultRenderer(data: unknown, altText: string) {
      return <pre className="text-xs p-3 text-text-main">{JSON.stringify(data, null, 2)}</pre>;
    }
    return (
@@ -116,8 +90,8 @@ diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExamp
          );
        })}
      </div>
-@@ -103,7 +139,8 @@
-   const t = useTranslations("miniPlayground");
+@@ -112,7 +148,8 @@ export function ImageExampleCard({ providerId }: Props) {
+   const suggestedId = useId();
    const tMedia = useTranslations("media");
    const { apiKey, keys } = useApiKey();
 -  const { models } = useProviderModels(providerId);
@@ -126,7 +100,7 @@ diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExamp
    const suggestedModels = useHfSuggestedImageModels(providerId);
  
    const firstModel = models[0]?.id ?? "dall-e-3";
-@@ -115,7 +152,8 @@
+@@ -124,7 +161,8 @@ export function ImageExampleCard({ providerId }: Props) {
    const [error, setError] = useState<string | null>(null);
  
    const effectiveModel = model || firstModel;
@@ -136,7 +110,7 @@ diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExamp
  
    const curlSnippet = buildCurl({
      endpoint:
-@@ -177,7 +215,12 @@
+@@ -186,7 +224,12 @@ export function ImageExampleCard({ providerId }: Props) {
        running={running}
        result={result}
        error={error}
@@ -149,42 +123,65 @@ diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExamp
 +      }
      >
        {/* Model */}
-       <div>
-diff --git a/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx
---- a/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx
-+++ b/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx
-@@ -5,6 +5,7 @@
- import { useApiKey } from "../../providers/hooks/useApiKey";
- import { useProviderModels } from "../../providers/hooks/useProviderModels";
- import { buildCurl } from "../../providers/utils/buildCurl";
-+import { filterModelsByKind } from "../../providers/utils/serviceKinds";
- import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
- import { PlaygroundCard } from "./PlaygroundCard";
+       <Select
+diff --git a/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx b/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx
+index 984144812ed5f876592487e14634a2ec709cb0a7..01e49c412307212695039d827dd715c6a6575d98 100644
+--- a/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx
++++ b/src/app/(dashboard)/dashboard/providers/[id]/components/ProviderPlaygroundPanel.tsx
+@@ -20,6 +20,8 @@ import { VideoExampleCard } from "@/app/(dashboard)/dashboard/media-providers/co
+ import { MusicExampleCard } from "@/app/(dashboard)/dashboard/media-providers/components/MusicExampleCard";
+ import type { ServiceKind } from "@/shared/constants/providers";
+ import { AI_PROVIDERS } from "@/shared/constants/providers";
++import { useProviderModels } from "../../hooks/useProviderModels";
++import { deriveServiceKinds, mergeServiceKinds } from "../../utils/serviceKinds";
+ import { providerText } from "../providerPageHelpers";
+ import type { JSX } from "react";
  
-@@ -28,7 +29,8 @@
- export function TtsExampleCard({ providerId }: Props) {
-   const t = useTranslations("miniPlayground");
-   const { apiKey, keys } = useApiKey();
--  const { models } = useProviderModels(providerId);
-+  const { models: allModels } = useProviderModels(providerId);
-+  const models = filterModelsByKind(allModels, "tts");
+@@ -87,8 +89,13 @@ export default function ProviderPlaygroundPanel({ providerId }: { providerId: st
+       ? rawKinds.filter((k): k is ServiceKind => (ALL_VALID_KINDS as readonly string[]).includes(k))
+       : ["llm"];
  
-   const firstModel = models[0]?.id ?? "tts-1";
-   const [model, setModel] = useState<string>("");
-diff --git a/src/i18n/messages/en.json b/src/i18n/messages/en.json
---- a/src/i18n/messages/en.json
-+++ b/src/i18n/messages/en.json
-@@ -2495,6 +2495,8 @@
-     "transcriptionPlaceholder": "Upload an audio file to transcribe...",
-     "noImagesReturned": "No images returned. The provider might have accepted the request but returned empty data.",
-     "generatedImageAlt": "Generated image {index}",
-+    "openFullSize": "Open full size",
-+    "downloadImage": "Download image",
-     "save": "Save",
-     "enterTextToSynthesize": "Please enter text to synthesize.",
-     "selectAudioToTranscribe": "Please select an audio file to transcribe.",
++  // Add Image / TTS / STT tabs for any provider whose models are of that kind
++  // (declared kinds keep their order; derived kinds are appended).
++  const { models } = useProviderModels(providerId);
++  const mergedKinds = mergeServiceKinds(kinds, deriveServiceKinds(models));
++
+   // Filter out kinds that have no playground implementation yet
+-  const playgroundableKinds = kinds.filter((k) => k !== "imageToText");
++  const playgroundableKinds = mergedKinds.filter((k) => k !== "imageToText");
+ 
+   // useState must be called unconditionally (Rules of Hooks)
+   const [activeKind, setActiveKind] = useState<ServiceKind>(playgroundableKinds[0] ?? "llm");
+diff --git a/src/app/(dashboard)/dashboard/providers/utils/imageMime.ts b/src/app/(dashboard)/dashboard/providers/utils/imageMime.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c42121b11c8d7277d6b8d635587b5f374e9e546
+--- /dev/null
++++ b/src/app/(dashboard)/dashboard/providers/utils/imageMime.ts
+@@ -0,0 +1,21 @@
++/** Image MIME type from the first characters of a base64 payload (magic bytes). */
++export function detectImageMime(b64: string): string {
++  if (b64.startsWith("/9j/")) return "image/jpeg";
++  if (b64.startsWith("iVBOR")) return "image/png";
++  if (b64.startsWith("UklGR")) return "image/webp";
++  if (b64.startsWith("R0lGOD")) return "image/gif";
++  return "image/png";
++}
++
++export function imageExtension(mime: string | null): string {
++  switch (mime) {
++    case "image/jpeg":
++      return "jpg";
++    case "image/webp":
++      return "webp";
++    case "image/gif":
++      return "gif";
++    default:
++      return "png";
++  }
++}
 diff --git a/src/app/(dashboard)/dashboard/providers/utils/serviceKinds.ts b/src/app/(dashboard)/dashboard/providers/utils/serviceKinds.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..948094318ad8dede766d44ee1b14e6a74c4deaaa
 --- /dev/null
 +++ b/src/app/(dashboard)/dashboard/providers/utils/serviceKinds.ts
 @@ -0,0 +1,42 @@
@@ -230,34 +227,54 @@ new file mode 100644
 +export function mergeServiceKinds(declared: ServiceKind[], derived: ServiceKind[]): ServiceKind[] {
 +  return [...declared, ...derived.filter((k) => !declared.includes(k))];
 +}
-diff --git a/src/app/(dashboard)/dashboard/providers/utils/imageMime.ts b/src/app/(dashboard)/dashboard/providers/utils/imageMime.ts
+diff --git a/src/i18n/messages/en.json b/src/i18n/messages/en.json
+index 77e59c5925ecae506cc7e368a4f7887610cac830..1ca0440477207def36e4d5e6d243b03565502107 100644
+--- a/src/i18n/messages/en.json
++++ b/src/i18n/messages/en.json
+@@ -3078,6 +3078,8 @@
+     "transcriptionPlaceholder": "Upload an audio file to transcribe...",
+     "noImagesReturned": "No images returned. The provider might have accepted the request but returned empty data.",
+     "generatedImageAlt": "Generated image {index}",
++    "openFullSize": "Open full size",
++    "downloadImage": "Download image",
+     "save": "Save",
+     "enterTextToSynthesize": "Please enter text to synthesize.",
+     "selectAudioToTranscribe": "Please select an audio file to transcribe.",
+diff --git a/tests/unit/playground-image-mime.test.ts b/tests/unit/playground-image-mime.test.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..965cd923278dc04032263ace4114c9c14e3b2485
 --- /dev/null
-+++ b/src/app/(dashboard)/dashboard/providers/utils/imageMime.ts
-@@ -0,0 +1,21 @@
-+/** Image MIME type from the first characters of a base64 payload (magic bytes). */
-+export function detectImageMime(b64: string): string {
-+  if (b64.startsWith("/9j/")) return "image/jpeg";
-+  if (b64.startsWith("iVBOR")) return "image/png";
-+  if (b64.startsWith("UklGR")) return "image/webp";
-+  if (b64.startsWith("R0lGOD")) return "image/gif";
-+  return "image/png";
-+}
++++ b/tests/unit/playground-image-mime.test.ts
+@@ -0,0 +1,26 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import {
++  detectImageMime,
++  imageExtension,
++} from "../../src/app/(dashboard)/dashboard/providers/utils/imageMime.ts";
 +
-+export function imageExtension(mime: string | null): string {
-+  switch (mime) {
-+    case "image/jpeg":
-+      return "jpg";
-+    case "image/webp":
-+      return "webp";
-+    case "image/gif":
-+      return "gif";
-+    default:
-+      return "png";
-+  }
-+}
++test("detectImageMime recognises jpeg (Logfare output), png, webp and gif", () => {
++  assert.equal(detectImageMime("/9j/4AAQSkZJRgABAQ"), "image/jpeg");
++  assert.equal(detectImageMime("iVBORw0KGgoAAAANSUhEUg"), "image/png");
++  assert.equal(detectImageMime("UklGRiQAAABXRUJQVlA4"), "image/webp");
++  assert.equal(detectImageMime("R0lGODlhAQABAIAAAAAAAP"), "image/gif");
++});
++
++test("detectImageMime falls back to png for unknown or empty data", () => {
++  assert.equal(detectImageMime("AAAA"), "image/png");
++  assert.equal(detectImageMime(""), "image/png");
++});
++
++test("imageExtension maps mime types to file extensions", () => {
++  assert.equal(imageExtension("image/jpeg"), "jpg");
++  assert.equal(imageExtension("image/png"), "png");
++  assert.equal(imageExtension("image/webp"), "webp");
++  assert.equal(imageExtension("image/gif"), "gif");
++  assert.equal(imageExtension(null), "png");
++});
 diff --git a/tests/unit/playground-service-kinds.test.ts b/tests/unit/playground-service-kinds.test.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..f7eb29c9116c4e623ad41881f1ad97e0a59b7f78
 --- /dev/null
 +++ b/tests/unit/playground-service-kinds.test.ts
 @@ -0,0 +1,72 @@
@@ -332,35 +349,4 @@ new file mode 100644
 +
 +test("mergeServiceKinds with nothing derived returns the declared kinds", () => {
 +  assert.deepEqual(mergeServiceKinds(["llm", "embedding"], []), ["llm", "embedding"]);
-+});
-diff --git a/tests/unit/playground-image-mime.test.ts b/tests/unit/playground-image-mime.test.ts
-new file mode 100644
---- /dev/null
-+++ b/tests/unit/playground-image-mime.test.ts
-@@ -0,0 +1,26 @@
-+import test from "node:test";
-+import assert from "node:assert/strict";
-+import {
-+  detectImageMime,
-+  imageExtension,
-+} from "../../src/app/(dashboard)/dashboard/providers/utils/imageMime.ts";
-+
-+test("detectImageMime recognises jpeg (Logfare output), png, webp and gif", () => {
-+  assert.equal(detectImageMime("/9j/4AAQSkZJRgABAQ"), "image/jpeg");
-+  assert.equal(detectImageMime("iVBORw0KGgoAAAANSUhEUg"), "image/png");
-+  assert.equal(detectImageMime("UklGRiQAAABXRUJQVlA4"), "image/webp");
-+  assert.equal(detectImageMime("R0lGODlhAQABAIAAAAAAAP"), "image/gif");
-+});
-+
-+test("detectImageMime falls back to png for unknown or empty data", () => {
-+  assert.equal(detectImageMime("AAAA"), "image/png");
-+  assert.equal(detectImageMime(""), "image/png");
-+});
-+
-+test("imageExtension maps mime types to file extensions", () => {
-+  assert.equal(imageExtension("image/jpeg"), "jpg");
-+  assert.equal(imageExtension("image/png"), "png");
-+  assert.equal(imageExtension("image/webp"), "webp");
-+  assert.equal(imageExtension("image/gif"), "gif");
-+  assert.equal(imageExtension(null), "png");
 +});

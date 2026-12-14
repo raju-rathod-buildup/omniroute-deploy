@@ -1,10 +1,11 @@
 diff --git a/src/lib/guardrails/visionBridgeHelpers.ts b/src/lib/guardrails/visionBridgeHelpers.ts
+index de070619e29683bc176d60f8498718aff60d3a6b..77f2a5fb2c8dbe7cb859df4071f65155d5e21f56 100644
 --- a/src/lib/guardrails/visionBridgeHelpers.ts
 +++ b/src/lib/guardrails/visionBridgeHelpers.ts
-@@ -9,6 +9,28 @@
- import { getBestVisionModel, getFallbackModels, recordLatency } from "./visionBridgeRouter";
- import { REGISTRY } from "@omniroute/open-sse/config/providers";
+@@ -14,6 +14,28 @@ import { REGISTRY } from "@omniroute/open-sse/config/providers";
  import { fetch as undiciFetch } from "undici";
+ import { isModelScoped400 } from "@omniroute/open-sse/services/modelAccessDenied.ts";
+ import { lockModel } from "@omniroute/open-sse/services/accountFallback.ts";
 +
 +/** Strips unsafe or empty base paths; mirrors the normalizer in modelSyncScheduler. */
 +function normalizeInternalBasePath(value: string | undefined): string {
@@ -30,7 +31,7 @@ diff --git a/src/lib/guardrails/visionBridgeHelpers.ts b/src/lib/guardrails/visi
  /**
   * Provider to environment variable mapping for API key resolution.
   */
-@@ -140,8 +162,7 @@
+@@ -108,8 +130,7 @@ export function resolveVisionBridgeBaseUrl(model?: string): string {
    if (model && model.includes("/")) {
      const provider = model.split("/")[0].toLowerCase();
      if (provider !== "openai" && provider !== "anthropic") {
@@ -40,7 +41,7 @@ diff --git a/src/lib/guardrails/visionBridgeHelpers.ts b/src/lib/guardrails/visi
      }
    }
  
-@@ -741,7 +762,7 @@
+@@ -802,7 +823,7 @@ async function callVisionModelSingle(
        // OmniRoute itself or any other OpenAI-compatible endpoint instead of
        // hardcoded api.openai.com.
        const baseUrl = routeThroughOmniRoute
@@ -51,6 +52,7 @@ diff --git a/src/lib/guardrails/visionBridgeHelpers.ts b/src/lib/guardrails/visi
        // When routing through the OmniRoute self-loop (non-standard provider),
 diff --git a/tests/unit/vision-bridge-self-loop-basepath.test.ts b/tests/unit/vision-bridge-self-loop-basepath.test.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..af1a62c5d9467a0a3853fb86cce54c8edca1adbb
 --- /dev/null
 +++ b/tests/unit/vision-bridge-self-loop-basepath.test.ts
 @@ -0,0 +1,71 @@

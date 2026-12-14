@@ -1,5 +1,5 @@
 diff --git a/src/app/(dashboard)/dashboard/providers/components/onboarding/providerOnboardingHref.ts b/src/app/(dashboard)/dashboard/providers/components/onboarding/providerOnboardingHref.ts
-index 46885cc35..017e99738 100644
+index 46885cc35ff701077269cef6659c1135b3b7c58b..017e99738b360e21ec63b33d28c7befcc20abc53 100644
 --- a/src/app/(dashboard)/dashboard/providers/components/onboarding/providerOnboardingHref.ts
 +++ b/src/app/(dashboard)/dashboard/providers/components/onboarding/providerOnboardingHref.ts
 @@ -8,26 +8,31 @@ export interface OnboardingSummaryAction {
@@ -47,7 +47,7 @@ index 46885cc35..017e99738 100644
  }
 \ No newline at end of file
 diff --git a/tests/unit/provider-onboarding-href.test.ts b/tests/unit/provider-onboarding-href.test.ts
-index 95548d0ca..43d831633 100644
+index 95548d0cab9e1607dd3d30d269ebfb74aebcb0f2..43d831633f689abbf7dfbac3ef04ead2e096d878 100644
 --- a/tests/unit/provider-onboarding-href.test.ts
 +++ b/tests/unit/provider-onboarding-href.test.ts
 @@ -1,37 +1,51 @@

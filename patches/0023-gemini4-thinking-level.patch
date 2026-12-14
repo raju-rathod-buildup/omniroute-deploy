@@ -1,17 +1,21 @@
 diff --git a/open-sse/translator/request/openai-to-gemini.ts b/open-sse/translator/request/openai-to-gemini.ts
-index d68946369..7f519afde 100644
+index 39663cc5b89b6fb24d7f1e583ccebb3ae417c8b3..5988a8f34e6bcf3de2d1d0724c0b1b750ea8e974 100644
 --- a/open-sse/translator/request/openai-to-gemini.ts
 +++ b/open-sse/translator/request/openai-to-gemini.ts
-@@ -301,6 +301,17 @@ function openaiToGeminiBase(
-     }
+@@ -467,6 +467,21 @@ function openaiToGeminiBase(
+     };
    }
  
-+  // Gemini 4 rejects a numeric thinkingBudget ("Use thinking level instead") and accepts only
-+  // thinkingLevel low/medium/high ("minimal" is rejected). Convert the budget computed above.
++  // LOCAL PATCH 0023: Gemini 4 rejects a numeric thinkingBudget ("Use thinking level instead")
++  // and accepts only thinkingLevel low/medium/high ("minimal" is rejected). Convert the budget
++  // computed above.
 +  const geminiThinkingConfig = result.generationConfig.thinkingConfig as
 +    | { thinkingBudget?: number; thinkingLevel?: string }
 +    | undefined;
-+  if (model.toLowerCase().startsWith("gemini-4") && typeof geminiThinkingConfig?.thinkingBudget === "number") {
++  if (
++    model.toLowerCase().startsWith("gemini-4") &&
++    typeof geminiThinkingConfig?.thinkingBudget === "number"
++  ) {
 +    const budget = geminiThinkingConfig.thinkingBudget;
 +    delete geminiThinkingConfig.thinkingBudget;
 +    geminiThinkingConfig.thinkingLevel = budget <= 1024 ? "low" : budget <= 10240 ? "medium" : "high";
@@ -22,7 +26,7 @@ index d68946369..7f519afde 100644
    // #7752: strip any non-trailing tool_call whose id has no matching tool_result
 diff --git a/tests/unit/openai-to-gemini-gemini4-thinking-level.test.ts b/tests/unit/openai-to-gemini-gemini4-thinking-level.test.ts
 new file mode 100644
-index 000000000..9da85094a
+index 0000000000000000000000000000000000000000..9da85094aeb668f54f0a64ce5e85411c273724c3
 --- /dev/null
 +++ b/tests/unit/openai-to-gemini-gemini4-thinking-level.test.ts
 @@ -0,0 +1,27 @@

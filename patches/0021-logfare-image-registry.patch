@@ -1,10 +1,10 @@
-diff --git a/open-sse/config/imageRegistry.ts b/open-sse/config/imageRegistry.ts
-index fe455fc89..12f5582d7 100644
---- a/open-sse/config/imageRegistry.ts
-+++ b/open-sse/config/imageRegistry.ts
-@@ -301,6 +301,24 @@ export const IMAGE_PROVIDERS: Record<string, ImageProviderConfig> = {
-     supportedSizes: ["1024x1024", "2048x2048"],
-   },
+diff --git a/open-sse/config/imageRegistryData.ts b/open-sse/config/imageRegistryData.ts
+index 6685d01fc81258a5edbebe53ebd4c3bcace84144..67320d427643ab096e07bb7faf6f1527506e59cd 100644
+--- a/open-sse/config/imageRegistryData.ts
++++ b/open-sse/config/imageRegistryData.ts
+@@ -319,6 +319,24 @@ export const IMAGE_PROVIDERS: Record<string, ImageProviderConfig> = {
+   // grok-cli (Grok Build OAuth) images stay opt-in: they live in
+   // XAI_SUBSCRIPTION_IMAGE_PROVIDERS and only appear with GROK_SUBSCRIPTION_IMAGES_ENABLED (#15423).
  
 +  // Logfare has no per-connection dependency: without this entry, image requests fell into
 +  // the generic custom-node path, which defaults to the Gemini endpoint whenever the

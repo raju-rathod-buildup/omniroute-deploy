@@ -1,8 +1,8 @@
 diff --git a/open-sse/config/providers/index.ts b/open-sse/config/providers/index.ts
-index fa9ba3b06..add38f165 100644
+index b7bf6f1f0e5cb654ba015841dfe25a39f451611b..31beb9d528c80a1c64934583c6af7c05ea91a0fb 100644
 --- a/open-sse/config/providers/index.ts
 +++ b/open-sse/config/providers/index.ts
-@@ -492,6 +492,15 @@ export const REGISTRY: Record<string, RegistryEntry> = {
+@@ -551,6 +551,15 @@ export const REGISTRY: Record<string, RegistryEntry> = {
    "uc-direct": ucDirectProvider,
    venice: veniceProvider,
    kiro: kiroProvider,
@@ -16,5 +16,5 @@ index fa9ba3b06..add38f165 100644
 +  // PROVIDERS.kiro for its own config; this makes the FORMAT resolution agree.
 +  "amazon-q": { ...kiroProvider, id: "amazon-q", alias: "aq" },
    byteplus: byteplusProvider,
-   wafer: waferProvider,
-   openadapter: openadapterProvider,
+   "cheapllm-shop": cheapllmShopProvider,
+   gizmo: gizmoProvider,

@@ -1,5 +1,5 @@
 diff --git a/open-sse/utils/proxyFallback.ts b/open-sse/utils/proxyFallback.ts
-index 5590dbd1..fb05b57f 100644
+index 21f8794ba6cbe589e9b121fffffc7486d746dc1d..297f6a710f71ee3b68674c8fd97c91ab07cd16b6 100644
 --- a/open-sse/utils/proxyFallback.ts
 +++ b/open-sse/utils/proxyFallback.ts
 @@ -9,8 +9,8 @@
@@ -11,9 +11,9 @@ index 5590dbd1..fb05b57f 100644
 +import { buildRelayHeaders, createProxyDispatcher, isRelayType, normalizeProxyUrl } from "./proxyDispatcher.ts";
 +import { extractRelayAuth, resolveProxyForScopeFromRegistry, listProxies } from "@/lib/db/proxies";
  import { listOneproxyProxies } from "@/lib/db/oneproxy";
- import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
- 
-@@ -75,6 +75,47 @@ function proxyRecordToUrl(proxy: ProxyShape): string {
+ import { decodeUserinfo } from "@/shared/utils/decodeUserinfo";
+ import { isRegisteredFeatureFlagEnabled } from "./registeredFeatureFlag.ts";
+@@ -76,6 +76,47 @@ function proxyRecordToUrl(proxy: ProxyShape): string {
    return `${proxy.type}://${auth}${proxy.host}:${proxy.port}`;
  }
  
@@ -61,7 +61,7 @@ index 5590dbd1..fb05b57f 100644
  function cacheKeyForTarget(targetHostname: string, targetUrl: string): string {
    try {
      const url = new URL(targetUrl);
-@@ -236,6 +277,29 @@ export async function testSingleProxy(
+@@ -237,6 +278,29 @@ export async function testSingleProxy(
      const controller = new AbortController();
      const timeout = setTimeout(() => controller.abort(), timeoutMs);
  

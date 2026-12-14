@@ -1,8 +1,8 @@
 diff --git a/src/app/(dashboard)/dashboard/memory/components/QdrantConfigCard.tsx b/src/app/(dashboard)/dashboard/memory/components/QdrantConfigCard.tsx
-index 68ab223..32c6bbb 100644
+index ab4436c7d1a86eb8b1296a86c59ac8200578fb3b..12ac5091c7d6dd3fc22a6f943c19ce03bb6a9c93 100644
 --- a/src/app/(dashboard)/dashboard/memory/components/QdrantConfigCard.tsx
 +++ b/src/app/(dashboard)/dashboard/memory/components/QdrantConfigCard.tsx
-@@ -51,8 +51,15 @@ export default function QdrantConfigCard() {
+@@ -86,8 +86,15 @@ export default function QdrantConfigCard() {
      Promise.all([
        fetch("/api/settings/qdrant").then((r) => (r.ok ? r.json() : null)),
        fetch("/api/settings/qdrant/embedding-models").then((r) => (r.ok ? r.json() : null)),

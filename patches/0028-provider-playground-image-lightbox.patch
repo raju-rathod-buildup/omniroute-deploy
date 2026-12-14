@@ -1,16 +1,16 @@
 diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
-index 4775269d..6d89194c 100644
+index af43590dca393a021ab89cc33846f473ce51b898..e7e9331995720cabfe28677101314b7534e81a79 100644
 --- a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
 +++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
-@@ -11,6 +11,7 @@ import { detectImageMime, imageExtension } from "../../providers/utils/imageMime
- import { qualifyModelId } from "../../providers/utils/mediaModels";
- import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
+@@ -18,6 +18,7 @@ import {
+   resolvePlaygroundKeyId,
+ } from "../../providers/utils/playgroundAuth";
  import { PlaygroundCard } from "./PlaygroundCard";
 +import { ImageLightbox, type LightboxImage } from "./ImageLightbox";
  
  interface SuggestedHfModel {
    id: string;
-@@ -83,56 +84,92 @@ function openFullSize(src: string) {
+@@ -90,56 +91,92 @@ function openFullSize(src: string) {
      .catch(() => undefined);
  }
  
@@ -131,7 +131,7 @@ index 4775269d..6d89194c 100644
    );
  }
  
-@@ -216,12 +253,16 @@ export function ImageExampleCard({ providerId }: Props) {
+@@ -225,12 +262,16 @@ export function ImageExampleCard({ providerId }: Props) {
        running={running}
        result={result}
        error={error}
@@ -153,10 +153,10 @@ index 4775269d..6d89194c 100644
 +      )}
      >
        {/* Model */}
-       <div>
+       <Select
 diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageLightbox.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageLightbox.tsx
 new file mode 100644
-index 00000000..7f9ddf04
+index 0000000000000000000000000000000000000000..7f9ddf04af05856472959c3bba8d49d50ecf95b1
 --- /dev/null
 +++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageLightbox.tsx
 @@ -0,0 +1,190 @@
@@ -351,10 +351,10 @@ index 00000000..7f9ddf04
 +  );
 +}
 diff --git a/src/i18n/messages/en.json b/src/i18n/messages/en.json
-index d38257b4..1093f914 100644
+index f144660d9f2e98b1fb6ae783d2850b95df2791c0..5b5d36a7a7ca5ef0fb3d657317a1fbb387ef2621 100644
 --- a/src/i18n/messages/en.json
 +++ b/src/i18n/messages/en.json
-@@ -2498,6 +2498,10 @@
+@@ -3081,6 +3081,10 @@
      "generatedImageAlt": "Generated image {index}",
      "openFullSize": "Open full size",
      "downloadImage": "Download image",

@@ -1,88 +1,8 @@
-diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
---- a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
-+++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
-@@ -8,6 +8,7 @@
- import { buildCurl } from "../../providers/utils/buildCurl";
- import { filterModelsByKind } from "../../providers/utils/serviceKinds";
- import { detectImageMime, imageExtension } from "../../providers/utils/imageMime";
-+import { qualifyModelId } from "../../providers/utils/mediaModels";
- import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
- import { PlaygroundCard } from "./PlaygroundCard";
- 
-@@ -153,7 +154,7 @@
- 
-   const effectiveModel = model || firstModel;
-   // Only fields every provider accepts: Logfare flux models reject `n` and `response_format`.
--  const buildBody = () => ({ model: effectiveModel, prompt, size });
-+  const buildBody = () => ({ model: qualifyModelId(providerId, effectiveModel), prompt, size });
- 
-   const curlSnippet = buildCurl({
-     endpoint:
-diff --git a/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx
---- a/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx
-+++ b/src/app/(dashboard)/dashboard/media-providers/components/TtsExampleCard.tsx
-@@ -6,6 +6,7 @@
- import { useProviderModels } from "../../providers/hooks/useProviderModels";
- import { buildCurl } from "../../providers/utils/buildCurl";
- import { filterModelsByKind } from "../../providers/utils/serviceKinds";
-+import { qualifyModelId } from "../../providers/utils/mediaModels";
- import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
- import { PlaygroundCard } from "./PlaygroundCard";
- 
-@@ -46,7 +47,7 @@
- 
-   const effectiveModel = model || firstModel;
-   const buildBody = () => ({
--    model: effectiveModel,
-+    model: qualifyModelId(providerId, effectiveModel),
-     voice,
-     input: inputText,
-     speed: parseFloat(speed) || 1.0,
-diff --git a/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx
---- a/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx
-+++ b/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx
-@@ -6,6 +6,7 @@
- import { useProviderModels } from "../../providers/hooks/useProviderModels";
- import { PlaygroundCard } from "./PlaygroundCard";
- import { buildCurl } from "../../providers/utils/buildCurl";
-+import { extractTranscript, qualifyModelId } from "../../providers/utils/mediaModels";
- import { PLAYGROUND_KEY_ID_HEADER, resolvePlaygroundKeyId } from "../../providers/utils/playgroundAuth";
- 
- interface Props {
-@@ -26,8 +27,7 @@
- 
- function SttResultRenderer(data: unknown) {
-   if (!data || typeof data !== "object") return null;
--  const d = data as Record<string, unknown>;
--  const text = typeof d.text === "string" ? d.text : null;
-+  const text = extractTranscript(data);
-   if (text !== null) {
-     return (
-       <div className="p-3">
-@@ -65,7 +65,7 @@
-   // OpenRouter connection) would misroute. Qualify it with this connection's
-   // provider id at submit time. Single-token ids (e.g. "whisper-1") already
-   // lack a slash and pass through unchanged once prefixed.
--  const qualify = (id: string) => (id.startsWith(`${providerId}/`) ? id : `${providerId}/${id}`);
-+  const qualify = (id: string) => qualifyModelId(providerId, id);
- 
-   // cURL is multipart — show a representative snippet
-   const curlSnippet = buildCurl({
-diff --git a/src/i18n/messages/en.json b/src/i18n/messages/en.json
---- a/src/i18n/messages/en.json
-+++ b/src/i18n/messages/en.json
-@@ -2462,6 +2462,7 @@
-     "videoDescription": "Create videos with AnimateDiff, Stable Video Diffusion via ComfyUI or SD WebUI.",
-     "musicDescription": "Compose music using Stable Audio Open or MusicGen via ComfyUI.",
-     "kinds": {
-+      "llm": "Chat",
-       "embedding": "Embedding",
-       "image": "Image",
-       "imageToText": "Image to Text",
 diff --git a/open-sse/config/audioRegistry.ts b/open-sse/config/audioRegistry.ts
+index 6f931ec88d0efd4a2ade6938761a28b2c35bd0a4..a527fc86d48f2901a29595c76db6d5a21a750e3f 100644
 --- a/open-sse/config/audioRegistry.ts
 +++ b/open-sse/config/audioRegistry.ts
-@@ -34,6 +34,16 @@
+@@ -56,6 +56,16 @@ export interface AudioProvider {
  }
  
  export const AUDIO_TRANSCRIPTION_PROVIDERS: Record<string, AudioProvider> = {
@@ -96,10 +16,10 @@ diff --git a/open-sse/config/audioRegistry.ts b/open-sse/config/audioRegistry.ts
 +      { id: "whisper-large-v3-turbo", name: "Whisper Large v3 Turbo" },
 +    ],
 +  },
-   vertex: {
-     id: "vertex",
-     baseUrl: "https://us-central1-aiplatform.googleapis.com/v1",
-@@ -287,6 +297,13 @@
+   "grok-cli": {
+     id: "grok-cli",
+     baseUrl: "https://api.x.ai/v1/stt",
+@@ -407,6 +417,13 @@ export const AUDIO_TRANSLATION_PROVIDERS: Record<string, AudioProvider> = {
  };
  
  export const AUDIO_SPEECH_PROVIDERS: Record<string, AudioProvider> = {
@@ -110,11 +30,64 @@ diff --git a/open-sse/config/audioRegistry.ts b/open-sse/config/audioRegistry.ts
 +    authHeader: "bearer",
 +    models: [{ id: "aura-2-en", name: "Deepgram Aura 2" }],
 +  },
-   google: {
-     id: "google",
-     credentialProviderId: "gemini",
+   "grok-cli": {
+     id: "grok-cli",
+     baseUrl: "https://api.x.ai/v1/tts",
+diff --git a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
+index 58b68864ef1943a2926dd35aa1ee2a06fd53944b..af43590dca393a021ab89cc33846f473ce51b898 100644
+--- a/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
++++ b/src/app/(dashboard)/dashboard/media-providers/components/ImageExampleCard.tsx
+@@ -8,6 +8,7 @@ import { Field } from "@omniroute/ui-kit/field";
+ import Select from "@/shared/components/Select";
+ import { filterModelsByKind } from "../../providers/utils/serviceKinds";
+ import { detectImageMime, imageExtension } from "../../providers/utils/imageMime";
++import { qualifyModelId } from "../../providers/utils/mediaModels";
+ import Textarea from "@/shared/components/Textarea";
+ import { useApiKey } from "../../providers/hooks/useApiKey";
+ import { useProviderModels } from "../../providers/hooks/useProviderModels";
+@@ -162,7 +163,7 @@ export function ImageExampleCard({ providerId }: Props) {
+ 
+   const effectiveModel = model || firstModel;
+   // Only fields every provider accepts: Logfare flux models reject `n` and `response_format`.
+-  const buildBody = () => ({ model: effectiveModel, prompt, size });
++  const buildBody = () => ({ model: qualifyModelId(providerId, effectiveModel), prompt, size });
+ 
+   const curlSnippet = buildCurl({
+     endpoint:
+diff --git a/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx b/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx
+index f1631dbb127193fb0fb6458f34861e4a4bfd31b8..f30d7ddb181e8d87e11a5d1ad81b6111e645e1a0 100644
+--- a/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx
++++ b/src/app/(dashboard)/dashboard/media-providers/components/SttExampleCard.tsx
+@@ -6,6 +6,7 @@ import { Field } from "@omniroute/ui-kit/field";
+ import Button from "@/shared/components/Button";
+ import { FileTrigger, type FileRejection } from "@/shared/components/FileInput";
+ import Select from "@/shared/components/Select";
++import { extractTranscript, qualifyModelId } from "../../providers/utils/mediaModels";
+ import { useApiKey } from "../../providers/hooks/useApiKey";
+ import { useProviderModels } from "../../providers/hooks/useProviderModels";
+ import { PlaygroundCard } from "./PlaygroundCard";
+@@ -33,8 +34,7 @@ function extractError(data: unknown): string | null {
+ 
+ function SttResultRenderer(data: unknown) {
+   if (!data || typeof data !== "object") return null;
+-  const d = data as Record<string, unknown>;
+-  const text = typeof d.text === "string" ? d.text : null;
++  const text = extractTranscript(data);
+   if (text !== null) {
+     return (
+       <div className="p-3">
+@@ -72,7 +72,7 @@ export function SttExampleCard({ providerId }: Props) {
+   // OpenRouter connection) would misroute. Qualify it with this connection's
+   // provider id at submit time. Single-token ids (e.g. "whisper-1") already
+   // lack a slash and pass through unchanged once prefixed.
+-  const qualify = (id: string) => (id.startsWith(`${providerId}/`) ? id : `${providerId}/${id}`);
++  const qualify = (id: string) => qualifyModelId(providerId, id);
+ 
+   // cURL is multipart — show a representative snippet
+   const curlSnippet = buildCurl({
 diff --git a/src/app/(dashboard)/dashboard/providers/utils/mediaModels.ts b/src/app/(dashboard)/dashboard/providers/utils/mediaModels.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..4af91437237380c9f33b5fe08ee2768ffb70d8f5
 --- /dev/null
 +++ b/src/app/(dashboard)/dashboard/providers/utils/mediaModels.ts
 @@ -0,0 +1,37 @@
@@ -155,8 +128,21 @@ new file mode 100644
 +  }
 +  return null;
 +}
+diff --git a/src/i18n/messages/en.json b/src/i18n/messages/en.json
+index 1ca0440477207def36e4d5e6d243b03565502107..f144660d9f2e98b1fb6ae783d2850b95df2791c0 100644
+--- a/src/i18n/messages/en.json
++++ b/src/i18n/messages/en.json
+@@ -3042,6 +3042,7 @@
+     "videoDescription": "Create videos with AnimateDiff, Stable Video Diffusion via ComfyUI or SD WebUI.",
+     "musicDescription": "Compose music using Stable Audio Open or MusicGen via ComfyUI.",
+     "kinds": {
++      "llm": "Chat",
+       "embedding": "Embedding",
+       "image": "Image",
+       "imageToText": "Image to Text",
 diff --git a/tests/unit/playground-media-models.test.ts b/tests/unit/playground-media-models.test.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..26fdce01a6e71680d791102be712177850339eb3
 --- /dev/null
 +++ b/tests/unit/playground-media-models.test.ts
 @@ -0,0 +1,48 @@

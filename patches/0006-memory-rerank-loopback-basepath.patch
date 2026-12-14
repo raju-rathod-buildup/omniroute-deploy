@@ -1,8 +1,8 @@
 diff --git a/src/lib/memory/retrieval.ts b/src/lib/memory/retrieval.ts
-index 4178067a5..3fafb43b8 100644
+index cf086c2dcc5285e1f5e8bc169ad20022e45b046a..af74886ac4a5b394525a46efe727a264236d840f 100644
 --- a/src/lib/memory/retrieval.ts
 +++ b/src/lib/memory/retrieval.ts
-@@ -147,12 +147,29 @@ function buildFtsRows(apiKeyId: string, config: FtsColConfig): MemoryRow[] {
+@@ -148,12 +148,29 @@ function buildFtsRows(apiKeyId: string, config: FtsColConfig): MemoryRow[] {
  
  // Loopback rerank URL — localhost only, never routed over the network. The port is
  // derived from the same runtime source every other internal self-call uses

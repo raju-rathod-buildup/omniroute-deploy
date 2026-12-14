@@ -1,11 +1,11 @@
-diff --git a/open-sse/config/imageRegistry.ts b/open-sse/config/imageRegistry.ts
-index 2f2f489c3..a8c7e608d 100644
---- a/open-sse/config/imageRegistry.ts
-+++ b/open-sse/config/imageRegistry.ts
-@@ -936,6 +936,27 @@ export const IMAGE_PROVIDERS: Record<string, ImageProviderConfig> = {
-     // passes any OpenAI-style size through. These are the aspect buckets.
-     supportedSizes: ["1024x1024", "1024x576", "576x1024", "1024x768", "768x1024"],
-   },
+diff --git a/open-sse/config/imageRegistryData.ts b/open-sse/config/imageRegistryData.ts
+index 74fa53905429e06be070b38b014a6f734728f375..cb6b3bc0e627ad7fa178204a535494ce7c3c24ad 100644
+--- a/open-sse/config/imageRegistryData.ts
++++ b/open-sse/config/imageRegistryData.ts
+@@ -1071,6 +1071,27 @@ export const IMAGE_PROVIDERS: Record<string, ImageProviderConfig> = {
+   // Last on purpose: bare model ids resolve first-wins, so RenderHour's ids never shadow
+   // an earlier provider's. Address them as renderhour/<model>.
+   renderhour: RENDERHOUR_IMAGE_PROVIDER,
 +
 +  // Local patch 0030: native 1min.ai IMAGE_GENERATOR (replaces the onemin-image-adapter
 +  // sidecar). Kept LAST so bare ids such as "gpt-image-1" still resolve to openai first.
@@ -31,19 +31,19 @@ index 2f2f489c3..a8c7e608d 100644
  
  /**
 diff --git a/open-sse/handlers/imageGeneration.ts b/open-sse/handlers/imageGeneration.ts
-index b1feb1d51..85c783edc 100644
+index ddfeb634458ca071621cc3d0c1a2f0d4be5a6df5..6fde3da4d48205de11e97b785f7a5e0156439dd6 100644
 --- a/open-sse/handlers/imageGeneration.ts
 +++ b/open-sse/handlers/imageGeneration.ts
-@@ -62,6 +62,7 @@ import { handleAdobeFireflyImageGeneration } from "./imageGeneration/providers/a
- import { handleAlibabaImageGeneration } from "./imageGeneration/providers/alibabaImage.ts";
- import { handleAiHordeImageGeneration } from "./imageGeneration/providers/aihorde.ts";
+@@ -92,6 +92,7 @@ import {
+   SINGLE_IMAGE_FANOUT_FORMATS,
+ } from "./imageGeneration/fanOut.ts";
  import { handleVertexGeminiImageGeneration } from "./imageGeneration/providers/vertexGeminiImage.ts";
 +import { handleOneminaiImageGeneration } from "./imageGeneration/providers/oneminaiImage.ts";
  import {
    applyPollinationsAnonymousFallback,
    reportPollinationsAnonOutcome,
-@@ -508,6 +509,18 @@ export async function handleImageGeneration({
-     return handleGeminiImageGeneration({ model, providerConfig, body, credentials, log });
+@@ -649,6 +650,18 @@ export async function handleImageGeneration({
+     });
    }
  
 +  if (providerConfig.format === "oneminai-image") {
@@ -63,7 +63,7 @@ index b1feb1d51..85c783edc 100644
    }
 diff --git a/open-sse/handlers/imageGeneration/providers/oneminaiImage.ts b/open-sse/handlers/imageGeneration/providers/oneminaiImage.ts
 new file mode 100644
-index 000000000..4c0800151
+index 0000000000000000000000000000000000000000..4c08001513f35aaa3c8c4be2cecac460e0237a60
 --- /dev/null
 +++ b/open-sse/handlers/imageGeneration/providers/oneminaiImage.ts
 @@ -0,0 +1,212 @@
@@ -281,7 +281,7 @@ index 000000000..4c0800151
 +}
 diff --git a/tests/unit/oneminai-image-generation.test.ts b/tests/unit/oneminai-image-generation.test.ts
 new file mode 100644
-index 000000000..312529411
+index 0000000000000000000000000000000000000000..3125294119115429cfb958904bffbb525aa91e10
 --- /dev/null
 +++ b/tests/unit/oneminai-image-generation.test.ts
 @@ -0,0 +1,157 @@

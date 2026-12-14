@@ -1,8 +1,8 @@
 diff --git a/src/app/api/combos/test/route.ts b/src/app/api/combos/test/route.ts
-index bd73410..c1bb7b0 100644
+index 0028e1691eb1aaad10553156947960d48ad18a4c..080b9181e3f9989f5ade7bfd3eb8751d522b9db2 100644
 --- a/src/app/api/combos/test/route.ts
 +++ b/src/app/api/combos/test/route.ts
-@@ -198,6 +198,34 @@ export async function POST(request) {
+@@ -421,6 +421,34 @@ function buildComboTestResponse(
  }
  
  function getInternalBaseUrl(): string {

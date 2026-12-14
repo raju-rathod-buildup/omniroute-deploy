@@ -1,19 +1,19 @@
 diff --git a/open-sse/executors/base.ts b/open-sse/executors/base.ts
-index 5d07ef73..82383c47 100644
+index 03cb94641f0e681bc557805c646d8eca5df79019..9e09b0d4f73c5ce40f93cca1ecf16e27dfff2b5c 100644
 --- a/open-sse/executors/base.ts
 +++ b/open-sse/executors/base.ts
-@@ -76,6 +76,7 @@ import {
+@@ -93,6 +93,7 @@ import {
  import { obfuscateInBody } from "../services/claudeCodeObfuscation.ts";
  import { sanitizeClaudeToolSchemas } from "../translator/helpers/schemaCoercion.ts";
  import { sanitizeResponsesInputItems } from "../services/responsesInputSanitizer.ts";
 +import { repairMissingCodexToolCallOutputs } from "./codex/toolCallRepair.ts";
  import { applySystemTransformPipeline, PROVIDER_CLAUDE } from "../services/systemTransforms.ts";
- import * as prl from "../utils/providerRequestLogging.ts";
  import {
-@@ -555,6 +556,15 @@ export class BaseExecutor {
- 
-       if (Array.isArray(cloned.input)) {
-         cloned.input = sanitizeResponsesInputItems(cloned.input, false);
+   fixToolPairs,
+@@ -613,6 +614,15 @@ export class BaseExecutor {
+           dropInternalAssistantMessages:
+             cloned._nativeOpenAICompatibleResponsesPassthrough !== true,
+         });
 +        // Responses upstreams (OpenAI, AgentRouter, ...) reject an input array
 +        // whose assistant `function_call` has no matching `function_call_output`
 +        // ("No tool output found for function call ..."). A stream aborted
@@ -28,7 +28,7 @@ index 5d07ef73..82383c47 100644
        if (Array.isArray(cloned.tools)) {
 diff --git a/tests/unit/responses-missing-tool-output-repair.test.ts b/tests/unit/responses-missing-tool-output-repair.test.ts
 new file mode 100644
-index 00000000..781214b8
+index 0000000000000000000000000000000000000000..781214b8758ebd68ab241415044a486d10720b50
 --- /dev/null
 +++ b/tests/unit/responses-missing-tool-output-repair.test.ts
 @@ -0,0 +1,73 @@

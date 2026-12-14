@@ -1,5 +1,5 @@
 diff --git a/src/lib/memory/store.ts b/src/lib/memory/store.ts
-index 549f61a..a60c213 100644
+index 31586f95c596e3587eaaaf013182a7f6724dfd34..ab7b6c6376911733db84c82c50967fb0877e9192 100644
 --- a/src/lib/memory/store.ts
 +++ b/src/lib/memory/store.ts
 @@ -119,6 +119,31 @@ function safeMarkNeedsReindex(id: string, needs: boolean): void {
@@ -34,7 +34,7 @@ index 549f61a..a60c213 100644
  function scheduleVectorUpsert(id: string, content: string): void {
    setImmediate(async () => {
      try {
-@@ -218,7 +243,7 @@ export async function createMemory(
+@@ -242,7 +267,7 @@ export async function createMemory(
      scheduleVectorUpsert(String(existing.id), memory.content);
  
      // Best-effort re-sync to Qdrant after update
@@ -43,7 +43,7 @@ index 549f61a..a60c213 100644
        id: String(existing.id),
        apiKeyId: memory.apiKeyId || "",
        sessionId: memory.sessionId || "",
-@@ -233,7 +258,7 @@ export async function createMemory(
+@@ -257,7 +282,7 @@ export async function createMemory(
          else if (r.error && r.error !== "not_configured")
            log.warn?.("qdrant.upsert.fail", { id: existing.id, error: r.error });
        })
@@ -52,7 +52,7 @@ index 549f61a..a60c213 100644
  
      return updatedMemory;
    }
-@@ -284,7 +309,7 @@ export async function createMemory(
+@@ -310,7 +335,7 @@ export async function createMemory(
    scheduleVectorUpsert(id, memory.content);
  
    // Best-effort sync to semantic memory store (Qdrant). Failures do not block the SQLite write.
@@ -61,7 +61,7 @@ index 549f61a..a60c213 100644
      id,
      apiKeyId: memory.apiKeyId || "",
      sessionId: memory.sessionId || "",
-@@ -299,7 +324,7 @@ export async function createMemory(
+@@ -325,7 +350,7 @@ export async function createMemory(
        else if (r.error && r.error !== "not_configured")
          log.warn?.("qdrant.upsert.fail", { id, error: r.error });
      })
@@ -70,7 +70,7 @@ index 549f61a..a60c213 100644
  
    return createdMemory;
  }
-@@ -427,7 +452,12 @@ export async function deleteMemory(id: string): Promise<boolean> {
+@@ -451,7 +476,12 @@ export async function deleteMemory(id: string): Promise<boolean> {
      );
    }
  

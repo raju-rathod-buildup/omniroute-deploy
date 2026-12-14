@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 UPSTREAM=https://github.com/diegosouzapw/OmniRoute.git
-UPSTREAM_REF=152d95108c9c3d557562311ffed63240a511eb31   # release/v3.8.51
-IMAGE=${OMNIROUTE_IMAGE:-omniroute:3.8.51-web-omni-src22}
+UPSTREAM_REF=07315b10ac3293c54187b125a8041b097937bd19   # v3.8.55
+IMAGE=${OMNIROUTE_IMAGE:-omniroute:3.8.55-web-omni-src26}
 BASE_PATH=${OMNIROUTE_BASE_PATH-/omni}
 
 if [ ! -d src/.git ]; then
